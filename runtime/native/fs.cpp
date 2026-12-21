@@ -134,8 +134,8 @@ struct NupRomFs {
     // Mods, in the layout emulators use, so RomFS mods made for them work as they are: <data>/mods/<name>/romfs/...
     // replaces (or adds to) the game's files. A mod may sit deeper (mods/contents/<title id>/<name>/romfs): any folder
     // named romfs is a mod's. Folders whose names start with '-' or '_' are off. Where two mods have the same file the
-    // one whose path sorts last wins (01-..., 02-... orders them). OOT_MODS=<folder> names another folder; code patches
-    // (exefs: .pchtxt, .ips) cannot apply to a recompiled game and are left out.
+    // one whose path sorts last wins (01-..., 02-... orders them). OOT_MODS=<folder> names another folder. Code patches
+    // (exefs: .pchtxt, .ips) are built into the game (tools/exefs_mods.py; the launcher builds again when they change).
     void AddMods() {
         namespace sfs = std::filesystem;
         const char* env = std::getenv("OOT_MODS");
@@ -151,7 +151,7 @@ struct NupRomFs {
                 const std::string name = sub.filename().string();
                 if (name.empty() || name[0] == '-' || name[0] == '_') continue;
                 if (name == "romfs") mods.push_back(sub);
-                else if (name == "exefs") RT_LOG("mods: %s is left out (code patches cannot apply to the recompiled game)", sub.string().c_str());
+                else if (name == "exefs") RT_LOG("mods: %s: its code patches are built into the game (exefs_mods.txt lists them)", sub.string().c_str());
                 else if (depth < 5) self(self, sub, depth + 1);
             }
         };

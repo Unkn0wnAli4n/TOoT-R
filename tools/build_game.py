@@ -112,6 +112,11 @@ def game_key(data):
         h.update("".join(sorted(l for l in f if not l.rstrip().endswith(" source"))).encode())
     with open(os.path.join(data, "addresses.txt"), "rb") as f:
         h.update(f.read())
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import exefs_mods  # (the mods' code patches for this main: a change builds the game code again)
+    patches = exefs_mods.digest(data, os.path.join(data, "main.img"))
+    if patches:
+        h.update(("exefs " + patches).encode())
     h.update(compiler_id().encode())
     h.update(" ".join(TOOLCHAIN).encode())
     return h.hexdigest()[:16]
@@ -242,6 +247,10 @@ def generate(tools, data, work):
     for name, _, _ in MODULES:
         for suffix in [".img", ".img.text-size"]:
             shutil.copyfile(os.path.join(data, name + suffix), os.path.join(meta, name + suffix))
+        if name == "main":  # (the mods' code patches, onto the copy that is translated: the game's own is left as it is)
+            import exefs_mods
+            if exefs_mods.apply(data, os.path.join(meta, name + ".img")):
+                log("  main: code patches from mods applied (exefs_mods.txt in the data folder)")
         # (the SDK functions the runtime implements itself, by name: where each is in this version's module)
         have = exports(os.path.join(meta, name + ".img"))
         with open(os.path.join(ROOT, "data", "names", name + ".names")) as f:

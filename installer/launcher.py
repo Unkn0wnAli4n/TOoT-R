@@ -662,6 +662,8 @@ def cmd_run(args):
         args = args[1 + len(path):]
     update()
     cfg = load_config()
+    exefs_rebuild(cfg)
+    cfg = load_config()
     exe = os.path.join(APP, "tootr" + EXE)
     if not os.path.exists(exe):
         say("not installed yet: run the installer first")
@@ -704,6 +706,32 @@ def cmd_run(args):
         else:
             notify(text)
     return code
+
+
+def exefs_rebuild(cfg):
+    """Code patches from mods (mods/.../exefs: .ips, .pchtxt) are built into the game: when the ones for this game changed
+    since the last build (added, changed or taken out), it is built again first (tools/exefs_mods.py)."""
+    image = os.path.join(ROOT, "main.img")
+    tool = os.path.join(SOURCE, "tools", "exefs_mods.py")
+    if not os.path.exists(image) or not os.path.exists(tool):
+        return
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("exefs_mods", tool)
+        mods = importlib.util.module_from_spec(spec); spec.loader.exec_module(mods)
+        now = mods.digest(ROOT, image)
+    except Exception as e:
+        say("code patches: could not read the mods (%s)" % e)
+        return
+    if now == cfg.get("exefs", ""):
+        return
+    say("the mods' code patches changed since the last build: building the game again (exefs_mods.txt lists them)")
+    notify("The mods' code patches changed: the game is built again first (a few minutes, longer the first time).")
+    if build(SOURCE, cfg.get("nup"), bool(cfg.get("dlss"))):
+        cfg["exefs"] = now
+        save_config(cfg)
+    else:
+        say("the build with the code patches failed: starting the last built game")
 
 
 def cmd_set_game(args):
