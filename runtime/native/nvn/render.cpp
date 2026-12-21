@@ -1019,6 +1019,7 @@ u64 ShaderCacheKey(const ShaderCode& code,const nvshader::Request& r){
     if(r.vendor_id!=0x10DE){mix("lanes1",6);mix(&r.unpinned_lanes,4);} // (gather offsets, and stages translated for wider subgroups)
 #endif
     mix(&r.negate_y,1);mix(&r.force_early_depth,1);mix(&r.dual_source,1);
+    {const auto on=[](const char* n){const char* e=std::getenv(n);return e&&std::atoi(e)!=0;};if(on("OOT_NAN_BITS"))mix("nanbits",7);if(on("OOT_GATHER_OFFSET"))mix("gatherofs",9);} // (translated differently with them)
     if(r.stage==5&&nvshader::NativeMatrixMultiply())mix("coopmat1",8); // (compute programs' matrix multiplies on cooperative matrices)
     // (the mesh fallback's stages, and a fragment stage whose mesh stage writes per primitive or draws points: keys of their own)
     if(r.mesh_fallback||(r.previous_mesh&&(r.previous_per_primitive||r.previous_points))){mix("meshfb2",7);mix(&r.mesh_fallback,1);mix(&r.mesh_fallback_task,1);mix(&r.mesh_fallback_task_threads,4);mix(&r.previous_per_primitive,4);mix(&r.previous_points,1);}

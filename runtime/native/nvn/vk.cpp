@@ -260,7 +260,24 @@ void CreateDevice(VulkanContext& vk) {
     robustness.nullDescriptor=VK_TRUE;
     // Bounds-checked buffer access: reads past a bound range return zero. NVIDIA pays heavily for it (Hookshot measured
     // 50%+ lower frame rates there: their issues 394, 418, 419), so it is on elsewhere only. OOT_ROBUST=0/1 forces it.
-    vk.robust = std::getenv("OOT_ROBUST") ? std::atoi(std::getenv("OOT_ROBUST")) != 0 : vk.properties.vendorID != 0x10DE;
+    // Intel Arc: characters and scenery flickered between their colours and solid yellow or orange in Kokiri Forest; a
+    // player's own set of switches cured it on an A770 (GitHub issue 23): isnan tested by its bits, gathers with the
+    // subpixel offset, the mesh stand-in's culling kept, and no bounds-checked buffer access. Those are Intel's defaults
+    // now (each switch still overrides).
+    const bool intel = vk.properties.vendorID == 0x8086;
+    if (intel) {
+#ifdef _WIN32
+        if (!std::getenv("OOT_NAN_BITS")) _putenv_s("OOT_NAN_BITS", "1");
+        if (!std::getenv("OOT_GATHER_OFFSET")) _putenv_s("OOT_GATHER_OFFSET", "1");
+        if (!std::getenv("OOT_MESH_NOCULL")) _putenv_s("OOT_MESH_NOCULL", "0");
+#else
+        if (!std::getenv("OOT_NAN_BITS")) setenv("OOT_NAN_BITS", "1", 0);
+        if (!std::getenv("OOT_GATHER_OFFSET")) setenv("OOT_GATHER_OFFSET", "1", 0);
+        if (!std::getenv("OOT_MESH_NOCULL")) setenv("OOT_MESH_NOCULL", "0", 0);
+#endif
+        RT_LOG("Intel GPU: exact NaN tests, gather offsets, mesh culling on, no bounds-checked buffers (OOT_NAN_BITS, OOT_GATHER_OFFSET, OOT_MESH_NOCULL, OOT_ROBUST override)");
+    }
+    vk.robust = std::getenv("OOT_ROBUST") ? std::atoi(std::getenv("OOT_ROBUST")) != 0 : vk.properties.vendorID != 0x10DE && !intel;
     RT_LOG("robust buffer access: %s", vk.robust ? "on" : "off");
     // Shader local memory starts at zero on NVIDIA only (its driver hands an unwritten read another lane's values); on
     // AMD the zeroing of OoT's large local arrays went through scratch memory and faulted the GPU (Steam Deck: page
