@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <chrono>
+#include <condition_variable>
 #include <mutex>
 #include <thread>
 #include <string>
@@ -854,6 +855,50 @@ void oot_note_link(unsigned long long components) {
     if (Readable(p)) highfps::link_body.store(p, std::memory_order_relaxed);
 }
 
+// ---- idle job threads wait for work (sites 128-130) -------------------------------------------------------------------
+// The game's parallel-for job (main+0x798a0) runs on the main thread and its job workers over one job block P, handing
+// items out through bitmasks in P (+0x1d0 to +0x208), each bit ORed in by an ldset. A thread that found nothing to take
+// yields twice, sleeps 20 us and looks again: on Linux the sleep is ~75 us (timer slack), so a dozen idle workers wake
+// ~13 thousand times a second each, 13-18% of a core apiece at 60 fps. Here the loop's head (128) notes a counter, every
+// hand-out (129) moves it and wakes the waiters, and the sleep (130) becomes a wait until it moves (1 ms at most) when
+// nothing moved since the head; when something did, the thread looks again at once. The rule (wait at the sleep, wake
+// at the OR) is from other ports of this game; one counter for every job (a wake for another job's work only costs a
+// look). Off unless OOT_JOB_WAIT=1: on a 16-thread PC it changed no CPU time (-0.4% +-1.2%, 4 pairs at 60 fps in the
+// Market) though the wake-ups fell ~90%; the other ports use it on 12 or fewer logical processors (the Deck: untested).
+namespace jobwait {
+std::atomic<uint32_t> moved{0};
+std::atomic<int> waiters{0};
+std::mutex lock;
+std::condition_variable woken;
+thread_local uint32_t note = 0;
+thread_local bool noted = false;
+bool On() { static const bool on = Switch("OOT_JOB_WAIT", false); return on; }
+void Head() { if (On()) { note = moved.load(std::memory_order_seq_cst); noted = true; } }
+void HandedOut() {
+    if (!On()) return;
+    moved.fetch_add(1, std::memory_order_seq_cst);
+    if (waiters.load(std::memory_order_seq_cst)) { std::lock_guard l{lock}; woken.notify_all(); }
+}
+void Sleep(Cpu* c, unsigned long long target) {
+    if (!On() || !noted) { rt_call(c, target); return; }
+    noted = false;
+    const uint32_t seen = note;
+    if (moved.load(std::memory_order_seq_cst) != seen) return; // (work moved during the pass: look again now)
+    std::unique_lock l{lock};
+    waiters.fetch_add(1, std::memory_order_seq_cst);
+    const bool woke = woken.wait_for(l, std::chrono::milliseconds(1), [seen] { return moved.load(std::memory_order_seq_cst) != seen; });
+    waiters.fetch_sub(1, std::memory_order_seq_cst);
+    static const bool stats = Switch("OOT_JOB_WAIT_STATS", false); // (tests: waits, and how many ran to the 1 ms limit)
+    if (stats) {
+        static uint64_t waits = 0, timeouts = 0, at = 0; // (under the lock)
+        ++waits; timeouts += !woke;
+        const uint64_t now = (uint64_t)std::chrono::steady_clock::now().time_since_epoch().count();
+        if (!at) at = now;
+        if (now - at > 10'000'000'000ull) { RT_LOG("job waits: %llu in 10 s, %llu to the 1 ms limit", (unsigned long long)waits, (unsigned long long)timeouts); waits = timeouts = 0; at = now; }
+    }
+}
+} // namespace jobwait
+
 extern "C" void oot_site(Cpu* c, int id) {
     switch (id) {
     case 1: ScaleApply(c); break;
@@ -905,6 +950,8 @@ extern "C" void oot_site(Cpu* c, int id) {
     case 124: farshadow::Texel(c, 1, c->x[8]); break;
     case 125: farshadow::Texel(c, 0, c->x[21]); break;
     case 126: ShadowSide(c); break;
+    case 128: jobwait::Head(); break;
+    case 129: jobwait::HandedOut(); break;
     case 87: tools::Life(c, true); break;
     case 88: tools::Life(c, false); break;
     case 89: case 90: tools::Speed(c, c->x[0], false); break;
@@ -925,6 +972,7 @@ extern "C" void oot_call(Cpu* c, unsigned long long target, int id) {
     case 34: VoiceWritten(c, target); break;
     case 35: OutputHeap(c, target, true); break;
     case 36: OutputHeap(c, target, false); break;
+    case 130: jobwait::Sleep(c, target); break;
     default: (rt_call)(c, target); break;
     }
 }

@@ -129,9 +129,14 @@ BLOCK_SITES = (  # (block start, id)
     # the towns' far shadow map: its fine map's size (w3, w4; the object in x20), and its readers' 1 / 12288 (s1, the object
     # in x8; s0, the object in x21); a character's shadow map side before its store (w8)
     (0xc30c30, 123), (0x478534, 124), (0x31c5ba8, 125), (0x47f1f0, 126),
+    # the game's parallel-for job (main+0x798a0): its loop's head (P, the job block, in x24), and the instruction after
+    # each ldset that hands out work through P's masks (+0x1d0 to +0x208; P kept at x29-0x60)
+    (0x79a00, 128), (0x79958, 129), (0x799b8, 129), (0x799d8, 129), (0x7a398, 129), (0x7a6a8, 129), (0x7a6b4, 129),
+    (0x7a6c8, 129), (0x7a6ec, 129), (0x7a718, 129), (0x7a73c, 129), (0x7a9f0, 129), (0x7b02c, 129),
 )
 CALL_SITES = ((0x436910, 30), (0x436da4, 31), (0x436f1c, 32), (0x437098, 33), (0xa7ca9c, 34),
-              (0x3b5b440, 35), (0xb523ac, 36))  # the Graphics module heap being made (its size in x0), and the heap made of its rest  # (the call's return address, id)
+              (0x3b5b440, 35), (0xb523ac, 36),  # the Graphics module heap being made (its size in x0), and the heap made of its rest  # (the call's return address, id)
+              (0x7a478, 130))  # (the parallel-for job's 20 us sleep when it found nothing to take)
 RETURN_SITES = ((0x623f10, 40), (0x623b60, 41), (0x2e821f0, 42), (0x2e82220, 43))  # camera turn speeds, returned in s0
 HEAD_SITES = ((0x624c80, 50), (0xf5c80, 51), (0xeb380, 52), (0xd7a820, 53), (0x3b3bfb0, 54), (0xdc6cb0, 55),
               (0x150b670, 57), (0x150aec0, 58), (0x1660c60, 59),  # text: a pane's draw, its layout, a glyph
@@ -167,7 +172,7 @@ FEATURES = (
     ((87, 88), "Damage Taken and Infinite Health"), ((89, 92), "Movement Speed"), ((93, 94), "sound above 60 frames a second"),
     ((95, 98), "the Cheats tab's tools (teleport, flight, free camera, ...)"), ((99, 99), "the Autosave switch"),
     ((101, 106), "Output Resolution"), ((107, 115), "correct game logic above 60 frames a second"),
-    ((116, 116), "texture heap repacking once a second"), ((117, 117), "steady preloading of the next map"), ((118, 119), "the fixes of two crashes (an invalid resource handle, a full lock-free queue)"), ((120, 122), "correct cloth, companion and camera above 60 frames a second"), ((123, 125), "a smaller far shadow map of the towns on cards under 7 GB"), ((126, 126), "steady character shadow map sizes"), ((127, 127), "the fix of a crash entering the adult Lost Woods"),
+    ((116, 116), "texture heap repacking once a second"), ((117, 117), "steady preloading of the next map"), ((118, 119), "the fixes of two crashes (an invalid resource handle, a full lock-free queue)"), ((120, 122), "correct cloth, companion and camera above 60 frames a second"), ((123, 125), "a smaller far shadow map of the towns on cards under 7 GB"), ((126, 126), "steady character shadow map sizes"), ((127, 127), "the fix of a crash entering the adult Lost Woods"), ((128, 130), "idle job threads waiting for work instead of polling")
 )
 
 
