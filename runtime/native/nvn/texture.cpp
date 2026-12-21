@@ -713,7 +713,11 @@ void CreateImage(Texture& t) {
         // (and once the card is short of memory, whatever the setting: past the budget above, or after an allocation
         // failed, newly loaded textures are compressed as Low does)
         const bool pressed=!quality_room||memory_pressure.load(std::memory_order_relaxed);
-        const bool low=gfx::Current().texture_memory==1||small_memory||pressed;
+        // (Original too: ASTC 4x4 and BC3 both keep 8 bits a texel, so a texture from 256 KiB kept as BC3 instead of RGBA8
+        // looks near the same in a quarter of the memory - decoded textures 3.5 GiB in Castle Town on a 12 GB card before.
+        // High Quality keeps RGBA8. OOT_ASTC_BC3=0: Original as before, BC3 only for the largest)
+        static const bool original_bc3=!std::getenv("OOT_ASTC_BC3")||std::atoi(std::getenv("OOT_ASTC_BC3"))!=0;
+        const bool low=gfx::Current().texture_memory==1||(original_bc3&&gfx::Current().texture_memory==0)||small_memory||pressed;
         if(!rgba8&&t.target!=Target::T3D&&t.samples==1&&t.width<=2048&&t.height<=2048){
             u64 px=0;for(u32 l=0;l<t.levels;++l)px+=(u64)std::max(1u,t.width>>l)*std::max(1u,t.height>>l);
             const u64 min_bytes=low?(256ull<<10):t.info.block_w*t.info.block_h>=36?(2ull<<20):(64ull<<20);
