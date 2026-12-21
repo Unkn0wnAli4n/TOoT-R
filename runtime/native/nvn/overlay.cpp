@@ -4,6 +4,7 @@
 #include "overlay.h"
 #include "present.h"
 #include "hud_stats.h"
+#include "report.h"
 
 #include <algorithm>
 #include <atomic>
@@ -635,6 +636,16 @@ void Window(bool appeared) {
         if (ImGui::Button("Restart Game")) { leaving = 2; ImGui::OpenPopup("Leave the game"); }
         ImGui::SameLine();
         if (ImGui::Button("Quit Game")) { leaving = 1; ImGui::OpenPopup("Leave the game"); }
+        ImGui::SameLine();
+        {   // (a zip of the logs, the settings and this PC's details for a report: report.cpp)
+            static std::string made, failed;
+            if (ImGui::Button("Problem Report")) { failed.clear(); made = report::Make(&failed); }
+            if (ImGui::IsItemHovered()) help = "Writes one zip with the logs of the last runs, the settings and this PC's details, to attach to a report of a problem. No saves, and your user name is taken out. Nothing is sent anywhere.";
+            if (!made.empty()) {
+                ImGui::SameLine(); ImGui::TextDisabled("saved in the reports folder");
+                ImGui::SameLine(); if (ImGui::SmallButton("Open folder")) { const std::string dir = std::filesystem::path(made).parent_path().string(); SDL_OpenURL(("file:///" + dir).c_str()); }
+            } else if (!failed.empty()) { ImGui::SameLine(); ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", failed.c_str()); }
+        }
         if (ImGui::BeginPopupModal("Leave the game", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
             ImGui::TextUnformatted(leaving == 2 ? "Restart the game now?" : "Quit the game now?");
             ImGui::TextDisabled("Anything since the last save is lost.");

@@ -28,6 +28,7 @@ extern "C" volatile unsigned long long oot_dynres_context;
 
 #include "../../kernel.h"
 #include "present.h"
+#include "report.h"
 #include "commands.h"
 #include "texture.h"
 #include <condition_variable>
@@ -912,6 +913,8 @@ void PresentWindowTexture(u64 window, s32 index) {
     static const Watch watch = [] { Watch w; if (const char* e = std::getenv("OOT_PRESENT_WATCH")) w.on = std::sscanf(e, "%d,%d,%d,%d,%d,%d", &w.box[0], &w.box[1], &w.box[2], &w.box[3], &w.limit, &w.after) >= 4; return w; }();
     const bool snap = dump.dir && ((every && (sc.frames + 1) % 300 == 0) || std::remove((std::string(dump.dir) + "/snap").c_str()) == 0);
     const bool hdr_picture = sc.format != VK_FORMAT_B8G8R8A8_UNORM && sc.format != VK_FORMAT_B8G8R8A8_SRGB;
+    { static const u64 report_at = std::getenv("OOT_TEST_REPORT_AT") ? std::strtoull(std::getenv("OOT_TEST_REPORT_AT"), nullptr, 10) : 0; // (test: Problem Report at that picture)
+      if (report_at && sc.frames == report_at) { std::string error; if (report::Make(&error).empty()) RT_LOG("problem report failed: %s", error.c_str()); } }
     { static const u64 test_at = std::getenv("OOT_TEST_SCREENSHOT_AT") ? std::strtoull(std::getenv("OOT_TEST_SCREENSHOT_AT"), nullptr, 10) : 0; // (test: F12 at that picture)
       if (test_at && sc.frames == test_at) screenshot_asked = true; }
     bool shot = screenshot_asked.exchange(false);
