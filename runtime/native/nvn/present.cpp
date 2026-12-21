@@ -406,6 +406,7 @@ static void InputEvent(const SDL_Event& e) {
         if (e.key.repeat) break;
         if (e.key.scancode == SDL_SCANCODE_ESCAPE && input::captured.load()) input::release_asked = true;
         if (e.key.scancode == SDL_SCANCODE_F12) screenshot_asked = true;
+        if (e.key.scancode == SDL_SCANCODE_PAUSE) { const bool now = !gfx::pause_toggled.load(); gfx::pause_toggled.store(now); RT_LOG("Pause key: the game %s", now ? "holds" : "goes on"); }
         if (e.key.scancode == SDL_SCANCODE_F11 || (e.key.scancode == SDL_SCANCODE_RETURN && (e.key.mod & SDL_KMOD_ALT))) {
             gfx::Settings g = gfx::Current(); g.display_mode = g.display_mode ? 0 : 1; gfx::Set(g);
         }
@@ -414,8 +415,26 @@ static void InputEvent(const SDL_Event& e) {
     }
 }
 
+std::atomic<bool> game_held{false}; // (the game held by a pause: the freeze watch waits)
 void PresentPacing() {
     ::LogLoadingStretch();
+    {   // Pause: the Pause key, or Pause in Background with another window in front. The game's main thread holds here, at
+        // the start of its frame: its workers wait for it, nothing is drawn or presented (the last picture stays), the GPU
+        // idles, and the sound is silent (audio.cpp). Going on, the real-time step starts again (a gap over 0.25 s), so the
+        // game does not catch up on the time it held.
+        static const bool hidden = std::getenv("OOT_WINDOW_HIDDEN") != nullptr; // (hidden test sessions never have the focus)
+        const auto held = [] { return gfx::pause_toggled.load(std::memory_order_relaxed) ||
+                                      (!hidden && gfx::Current().pause_background && !gfx::window_focused.load(std::memory_order_relaxed)); };
+        if (held()) {
+            {
+                RT_LOG("pause: the game holds"); game_held.store(true);
+                const auto from = std::chrono::steady_clock::now();
+                while (held() && !nvn::overlay::leave_request.load(std::memory_order_relaxed)) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                game_held.store(false);
+                RT_LOG("pause: the game goes on after %.1f s", std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count());
+            }
+        }
+    }
     // (game thread time per frame: its own work since the last call, and the waits in here)
     static auto left = std::chrono::steady_clock::now(); static double work_ms = 0, wait_ms = 0; static u32 calls = 0;
     const auto entered = std::chrono::steady_clock::now();
@@ -754,6 +773,7 @@ void StartFreezeWatch() {
                 std::this_thread::sleep_for(std::chrono::seconds(1));
                 const u64 now = pictures_presented.load();
                 if (now != seen) { seen = now; still = 0; armed = true; continue; }
+                if (game_held.load(std::memory_order_relaxed)) { still = 0; continue; } // (paused: no picture is expected)
                 if (++still >= after && armed && told < 3) {
                     armed = false; ++told;
                     char why[96]; std::snprintf(why, sizeof why, "no picture shown for %d s (after %llu)", still, (unsigned long long)now);
@@ -913,6 +933,9 @@ void PresentWindowTexture(u64 window, s32 index) {
     static const Watch watch = [] { Watch w; if (const char* e = std::getenv("OOT_PRESENT_WATCH")) w.on = std::sscanf(e, "%d,%d,%d,%d,%d,%d", &w.box[0], &w.box[1], &w.box[2], &w.box[3], &w.limit, &w.after) >= 4; return w; }();
     const bool snap = dump.dir && ((every && (sc.frames + 1) % 300 == 0) || std::remove((std::string(dump.dir) + "/snap").c_str()) == 0);
     const bool hdr_picture = sc.format != VK_FORMAT_B8G8R8A8_UNORM && sc.format != VK_FORMAT_B8G8R8A8_SRGB;
+    { static const char* pause_test = std::getenv("OOT_TEST_PAUSE_AT"); // (test: "<picture>,<seconds>": the Pause key held that long)
+      if (pause_test) { static const u64 at = std::strtoull(pause_test, nullptr, 10); static const double secs = std::strchr(pause_test, ',') ? std::atof(std::strchr(pause_test, ',') + 1) : 3;
+          if (sc.frames == at) { gfx::pause_toggled.store(true); std::thread([] { std::this_thread::sleep_for(std::chrono::milliseconds((long long)(secs * 1000))); gfx::pause_toggled.store(false); }).detach(); } } }
     { static const u64 report_at = std::getenv("OOT_TEST_REPORT_AT") ? std::strtoull(std::getenv("OOT_TEST_REPORT_AT"), nullptr, 10) : 0; // (test: Problem Report at that picture)
       if (report_at && sc.frames == report_at) { std::string error; if (report::Make(&error).empty()) RT_LOG("problem report failed: %s", error.c_str()); } }
     { static const u64 test_at = std::getenv("OOT_TEST_SCREENSHOT_AT") ? std::strtoull(std::getenv("OOT_TEST_SCREENSHOT_AT"), nullptr, 10) : 0; // (test: F12 at that picture)
