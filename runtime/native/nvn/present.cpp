@@ -19,6 +19,9 @@ extern "C" volatile unsigned long long oot_dynres_context;
 
 #include <thread>
 #include <chrono>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 #include <ctime>
 #include <cstdio>
 #include <cstdlib>
@@ -471,7 +474,21 @@ void PresentPacing() {
             cap_slept_ms = next > now ? std::chrono::duration<double, std::milli>(next - now).count() : 0.0;
             if (next > now) {
                 // (precise: sleep to just short of the time, then spin; a plain sleep overshoots by a scheduler tick)
-                const auto spin = std::chrono::microseconds(1200);
+                // (Linux: the pacing thread's sleeps with 1 us of timer slack, not 50, wake ~8 us late at the median and
+                // ~300 us at the 99th percentile, so 0.4 ms of spin covers them: measured 2026-12-21 at a 60 fps cap in
+                // the Market, the same frame intervals (p99 16.67 ms, none over 20) for ~3% of a core less. Windows
+                // keeps 1.2 ms. OOT_PACING_SPIN_US sets the spin, OOT_PACING_SLACK_NS the slack)
+                static const auto spin = std::chrono::microseconds([] {
+#ifdef __linux__
+                    const char* slack = std::getenv("OOT_PACING_SLACK_NS");
+                    prctl(PR_SET_TIMERSLACK, slack ? std::strtoul(slack, nullptr, 10) : 1000ul, 0, 0, 0);
+                    const long fallback = 400;
+#else
+                    const long fallback = 1200;
+#endif
+                    const char* e = std::getenv("OOT_PACING_SPIN_US");
+                    return e ? std::atol(e) : fallback;
+                }());
                 if (next - now > spin) rt::SleepUntilNs(std::chrono::duration_cast<std::chrono::nanoseconds>((next - spin).time_since_epoch()).count());
                 while (std::chrono::steady_clock::now() < next) { }
                 now = std::chrono::steady_clock::now();
