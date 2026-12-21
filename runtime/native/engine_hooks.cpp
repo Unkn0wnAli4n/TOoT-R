@@ -10,6 +10,7 @@
 #include <cstring>
 #include <chrono>
 #include <mutex>
+#include <thread>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -26,6 +27,7 @@
 #include "debug_tools.h"
 #include "dlss_math.h"   // (third_party/longshot-upscale)
 #include "vk_temporal.h"
+namespace nvn { bool FarShadowSmall(); } // (texture.cpp: under 7 GiB of the card's own video memory, or an integrated GPU)
 namespace nvn { u64 CurrentFrameNumber(); }
 
 extern "C" {
@@ -473,10 +475,111 @@ void TextSize(u64 control) {
 // game follows the step; these places need whole 60 Hz frames. What each is and why was found by Longshot (nx2/
 // oot_patches.py patch_whole_frames, patch_sound_job, patch_bgm_time, patch_bgm_flags, patch_solver_steps,
 // patch_turn_rate, patch_movie_frames; host/oot_high_fps.h, frame_whole.h); the code is this runtime's.
+// ---- the towns' far shadow map ----
+// The renderer's local depth shadow object draws the shadows of buildings, terrain and trunks in the towns from two static
+// depth maps made when a map's renderer is set up: a coarse 4096 x 4096 and a fine 12288 x 12288 D16, 288 MiB - the
+// largest single image of the game, past a 4 GB card's budget by itself, and a fifth of a Steam Deck's image memory. The
+// fine map is made 6144 a side (72 MiB) on a card with under 7 GiB of its own video memory and on an integrated GPU; the
+// readers' filter radius (texels times 1 / the map's size, a constant of 1 / 12288) follows, so the shadows are as wide and
+// a little softer. OOT_FAR_SHADOW=game | 6144 | 4096 chooses. (The object, sites and rule as other ports of this game found them.)
+namespace farshadow {
+constexpr u32 GameSize = 12288, InvGame = 0x38aaaaabu, FineSizeAt = 0x4f0;
+u32 Pick() {
+    static const u32 size = [] {
+        const char* e = std::getenv("OOT_FAR_SHADOW");
+        u32 n = e ? (std::string(e) == "game" ? 0u : (u32)std::atoi(e)) : (::nvn::FarShadowSmall() ? 6144u : 0u);
+        if (n != 6144 && n != 4096) n = 0;
+        RT_LOG("far shadow map: %u texels a side (%u MiB)%s", n ? n : GameSize, (unsigned)((u64)(n ? n : GameSize) * (n ? n : GameSize) * 2 >> 20), n ? "" : ", the game's");
+        return n; }();
+    return size;
+}
+bool IsObject(u64 obj) { return obj >= 0x10000 && OOT_AT(0x4b8a3e8) && Load<u64>(obj) == OOT_AT(0x4b8a3e8); }
+void Size(Cpu* c) { // (after the fine map's width and height: w3, w4; the object in x20)
+    if ((u32)c->x[3] != GameSize || (u32)c->x[4] != GameSize || !IsObject(c->x[20])) return;
+    if (const u32 n = Pick()) { c->x[3] = n; c->x[4] = n; }
+}
+void Texel(Cpu* c, int reg, u64 obj) { // (after the load of 1 / 12288 into s<reg>)
+    if (!IsObject(obj)) return;
+    const u32 n = Load<u32>(obj + FineSizeAt);
+    if ((n != 6144 && n != 4096) || (u32)Lo(c->v[reg]) != InvGame) return;
+    SetLowFloat(c->v[reg], 1.0f / (float)n);
+}
+} // namespace farshadow
+// A character's shadow map side, from the camera's distance, drifts by a few texels every frame: the game's render target
+// cache took a target of a new size nearly every frame, and a new image was made for it. Rounded up to a multiple of 64
+// (384 and 768 are, so no side crosses them), it keeps one size over many frames. OOT_SHADOW_SIDE_EXACT=1: the game's.
+void ShadowSide(Cpu* c) {
+    static const bool exact = std::getenv("OOT_SHADOW_SIDE_EXACT") != nullptr;
+    if (!exact) c->x[8] = ((u32)c->x[8] + 63u) & ~63u;
+}
+// The sound manager's queue of sounds to stop is used under its module's mutex (+0x30) everywhere but in its adder, which
+// an actor's teardown calls from another thread: the queue's update could read a node not yet written, or the free list
+// lose one (a crash entering the adult Lost Woods). The adder runs with the mutex held, unless this thread holds it already.
+bool SoundStopQueueAdd(Cpu* c) {
+    static thread_local bool inside = false;
+    static const bool off = std::getenv("OOT_NO_SOUND_QUEUE_LOCK") != nullptr;
+    if (inside || off) return false;
+    // (nn::os's TryLockMutex and UnlockMutex as main's import slots hold them: the stubs that jump through them look alike
+    // and have no signature, so only in the game version whose adder is where the reference version's is)
+    const u64 base = 0x800000000ull, adder = OOT_AT(0x33116a0);
+    if (adder != base + 0x33116a0) return false;
+    const u64 unlock = Load<u64>(base + 0x4cbf400), try_lock = Load<u64>(base + 0x4cbf800);
+    if (!unlock || !try_lock) return false;
+    const u64 q = c->x[0], a1 = c->x[1], a2 = c->x[2], m = q + 0x30;
+    // (a try for at most 50 ms: never a wait on a hold of this thread's own; past it the adder runs as the game runs it)
+    bool held = false;
+    for (int i = 0; i < 500 && !held; ++i) { held = rt::CallGuest(c, try_lock, {m}) & 1; if (!held) std::this_thread::sleep_for(std::chrono::microseconds(100)); }
+    inside = true;
+    const u64 r = rt::CallGuest(c, adder, {q, a1, a2});
+    inside = false;
+    if (held) rt::CallGuest(c, unlock, {m});
+    else { static std::atomic<u32> told{0}; if (told++ < 3) RT_LOG("sound stop queue: its mutex was not free for 50 ms: one sound added without it"); }
+    c->x[0] = r;
+    return true;
+}
+
 namespace highfps {
 std::mutex mutex;
 float StepNow() { if (!OOT_AT(0x4d41fc8)) return 1.0f; const float s = Load<float>(OOT_AT(0x4d41fc8)); return std::isfinite(s) ? s : 1.0f; } // (the engine's global step)
 bool Partial(float step) { return step > 0.0f && step < 0.999f; }
+
+// Cloth (Link's cap, the other cloth): the simulate operator's per-frame setup takes a step's time from its context, a 60th
+// of a second whatever the frame (d0's low float here, after its load), and splits it into substeps. Above 60 fps the cloth
+// swung fps / 60 times too fast; below, it was slow. The time is multiplied by the step (in 60 Hz frames) from just over 0
+// to 8; a longer step is a hitch or a load and keeps the 60th. (The rule and its bound as other ports of this game found it.)
+void ClothTime(Cpu* c) {
+    const float step = StepNow();
+    if (!(step > 0.0f && step <= 8.0f) || std::fabs(step - 1.0f) < 1e-3f) return;
+    const u64 lo = Lo(c->v[0]); float t; const u32 bits = (u32)lo; std::memcpy(&t, &bits, 4);
+    t *= step; u32 out; std::memcpy(&out, &t, 4);
+    c->v[0] = Q((lo & 0xffffffff00000000ull) | out, 0);
+}
+// The companion's turn: its level heading (s0, s1, s2), already turned by this frame's part, and its up vector, banked while
+// it turns (s8, s9, s10); the game's two crosses then put the heading into up's plane, which swings it sideways by a fixed
+// angle once a frame whatever the step. Above 60 fps the turn is cut by the step and the swing is not: at about 144 fps the
+// companion hung banked short of its target and what waited for it (a small chest's award) ran out of time. While the step
+// is under 1 the heading given back is in up's plane already, swung by the step's part of that angle only.
+void CompanionTurn(Cpu* c) {
+    const float step = StepNow();
+    if (!Partial(step)) return;
+    const float h0 = LowFloat(c->v[0]), h1 = LowFloat(c->v[1]), h2 = LowFloat(c->v[2]), u0 = LowFloat(c->v[8]), u1 = LowFloat(c->v[9]), u2 = LowFloat(c->v[10]);
+    if (!(u1 >= 0.1f) || !std::isfinite(h0) || !std::isfinite(h1) || !std::isfinite(h2) || !std::isfinite(u0) || !std::isfinite(u2)) return;
+    const float dot = h0 * u0 + h1 * u1 + h2 * u2, sx = h0 - u0 * dot, sz = h2 - u2 * dot;
+    if (std::hypot(h0, h2) < 1e-3f || std::hypot(sx, sz) < 1e-3f) return;
+    const float pi = 3.14159265f, from = std::atan2(h0, h2);
+    float swing = std::atan2(sx, sz) - from;
+    if (swing > pi) swing -= 2 * pi; else if (swing < -pi) swing += 2 * pi;
+    const float a = from + swing * step, sn = std::sin(a), cs = std::cos(a);
+    const float rise = -(u0 * sn + u2 * cs) / u1, level = 1.0f / std::hypot(rise, 1.0f);
+    SetLowFloat(c->v[0], sn * level); SetLowFloat(c->v[1], rise * level); SetLowFloat(c->v[2], cs * level);
+}
+// The follow camera's turn behind a running Link: the speed it turns by aims at how far Link moved since its last update (s0,
+// after its square root) over a parameter; at 120 fps a frame's move is half a 60 fps frame's, and the camera came round at
+// half the speed. While the step is under 1 the distance is taken as a 60 fps frame's.
+void CameraFollow(Cpu* c) {
+    const float step = StepNow(), dist = LowFloat(c->v[0]);
+    if (Partial(step) && std::isfinite(dist) && dist > 0.0f) SetLowFloat(c->v[0], dist / step);
+}
 
 // Counters that add the step (or the step times a whole number) cut to whole frames: (int)0.42 is 0 every frame, and the
 // counter never moves: the rupee count above Link's head stays, water rings stand still, the day's clock stops above 120
@@ -795,6 +898,13 @@ extern "C" void oot_site(Cpu* c, int id) {
     case 113: highfps::LoopPose(c); break;
     case 114: case 115: highfps::DriveTarget(c); break;
     case 117: mapload::Pick(c); break;
+    case 120: highfps::ClothTime(c); break;
+    case 121: highfps::CompanionTurn(c); break;
+    case 122: highfps::CameraFollow(c); break;
+    case 123: farshadow::Size(c); break;
+    case 124: farshadow::Texel(c, 1, c->x[8]); break;
+    case 125: farshadow::Texel(c, 0, c->x[21]); break;
+    case 126: ShadowSide(c); break;
     case 87: tools::Life(c, true); break;
     case 88: tools::Life(c, false); break;
     case 89: case 90: tools::Speed(c, c->x[0], false); break;
@@ -1169,6 +1279,17 @@ extern "C" bool oot_fn(Cpu* c, int id) {
     case 107: case 108: case 109: return highfps::FloorCarryFull(c);
     case 110: return highfps::HorseWholeStep(c);
     case 116: return highfps::CompactNotDue();
+    case 127: return SoundStopQueueAdd(c);
+    // A resource looked up by a handle whose id is negative, past the table, or on an entry still empty went on to read
+    // through null (an occasional crash walking or turning the camera in Kokiri Forest): the lookup's own path for an
+    // invalid handle instead, which gives the callers null, as they expect. OOT_NO_RES_GUARD=1: off.
+    case 118: { static const bool off = std::getenv("OOT_NO_RES_GUARD") != nullptr; if (off || c->x[19]) return false;
+        static std::atomic<u32> told{0}; if (told++ < 5) RT_LOG("resource lookup: an invalid or empty handle given null (no crash)"); return true; }
+    // The game's lock-free queues (a named value's post, and 76 like it) end the game when a writer finds the ring full or
+    // the consumer swapped it while the writer still copied: a worker held up past the frame (a crash after the first
+    // boss's death). The writer returns instead: its record is dropped or read a frame later. OOT_NO_RING_RETURN=1: off.
+    case 119: { static const bool off = std::getenv("OOT_NO_RING_RETURN") != nullptr; if (off) return false;
+        static std::atomic<u32> told{0}; if (told++ < 5) RT_LOG("lock-free queue: a full or swapped ring's record dropped (no abort)"); return true; }
     // Site 56: the camera's turn back behind Link as he walks (its follow state's movement path) is left out when the
     // Auto-centre Camera row is Off: x25 gets the parameter base that path would restore, and the game goes on where
     // the camera's other yaw paths meet (Longshot's patch_camera_centering). Pitch, collision and Z-targeting stay.

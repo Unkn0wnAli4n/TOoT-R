@@ -1445,3 +1445,11 @@ namespace nvn { void VideoMemoryNow(u64* used, u64* budget) { VideoMemoryTight(u
 namespace nvn { bool VideoMemoryRoomy() { u64 used = 0, budget = 0; VideoMemoryTight(&used, &budget); static const u64 percent = std::getenv("OOT_PREUPLOAD_VRAM_PERCENT") ? std::strtoull(std::getenv("OOT_PREUPLOAD_VRAM_PERCENT"), nullptr, 10) : 72; return budget && used < budget / 100 * percent; } }
 
 namespace nvn { void SetCommittingGroup(bool on) { CommittingGroupImpl(on); } } // (render.cpp ExecuteSegmentsParallel)
+namespace nvn {
+bool FarShadowSmall() { // (engine_hooks.cpp farshadow: the towns' far shadow map smaller)
+    static const bool small = [] { if (SharedMemoryGpu()) return true;
+        auto& vk = Vk(); u64 local = 0; for (u32 h = 0; h < vk.memory_properties.memoryHeapCount; ++h) if (vk.memory_properties.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) local = std::max<u64>(local, vk.memory_properties.memoryHeaps[h].size);
+        local -= std::min(local, test_vram_hog_bytes); return local < (7ull << 30); }();
+    return small;
+}
+} // namespace nvn

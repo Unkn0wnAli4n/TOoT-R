@@ -180,6 +180,8 @@ def places():
         sites.add(("main", off))
     for off, target, _ in oot_patches.JUMP_SITES:
         sites.add(("main", off)), sites.add(("main", target))
+    for off, _ in oot_patches.TAIL_SITES:
+        sites.add(("main", off))
     sites.add(("main", oot_patches.SCALE_DYNAMIC)), sites.add(("main", oot_patches.SCALE_FIXED))
     for path in glob.glob(os.path.join(ROOT, "runtime", "**", "*.cpp"), recursive=True) + glob.glob(os.path.join(ROOT, "runtime", "**", "*.h"), recursive=True):
         text = open(path).read()

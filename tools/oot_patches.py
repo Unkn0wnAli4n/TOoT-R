@@ -123,6 +123,12 @@ BLOCK_SITES = (  # (block start, id)
     # the drawn time's store (s0, at x22); the two copies of the driven-body path (Link's ledge pull-up; x20 the controller)
     (0x2afe04, 111), (0x2b01d0, 112), (0x924e50, 113), (0x4d51e4, 114), (0x4d5e9c, 115),
     (0x3299dc8, 117),                                   # the map preload manager's choice of a neighbour (w21; x19 the manager)
+    # above 60 frames a second: cloth's step time (d0, after its load), the companion's heading before its crosses (s0-s2,
+    # up in s8-s10), the follow camera's distance Link moved (s0, after its square root)
+    (0x1b1ac6c, 120), (0x8969f0, 121), (0x627410, 122),
+    # the towns' far shadow map: its fine map's size (w3, w4; the object in x20), and its readers' 1 / 12288 (s1, the object
+    # in x8; s0, the object in x21); a character's shadow map side before its store (w8)
+    (0xc30c30, 123), (0x478534, 124), (0x31c5ba8, 125), (0x47f1f0, 126),
 )
 CALL_SITES = ((0x436910, 30), (0x436da4, 31), (0x436f1c, 32), (0x437098, 33), (0xa7ca9c, 34),
               (0x3b5b440, 35), (0xb523ac, 36))  # the Graphics module heap being made (its size in x0), and the heap made of its rest  # (the call's return address, id)
@@ -130,7 +136,8 @@ RETURN_SITES = ((0x623f10, 40), (0x623b60, 41), (0x2e821f0, 42), (0x2e82220, 43)
 HEAD_SITES = ((0x624c80, 50), (0xf5c80, 51), (0xeb380, 52), (0xd7a820, 53), (0x3b3bfb0, 54), (0xdc6cb0, 55),
               (0x150b670, 57), (0x150aec0, 58), (0x1660c60, 59),  # text: a pane's draw, its layout, a glyph
               (0x2cd660, 60), (0x2d1380, 61),                     # a menu screen: a pane taking the focus, its update
-              (0x539df0, 92),                                     # the character controller's forward speed setter (s0, a second's)
+              (0x539df0, 92),
+              (0x33116a0, 127),                                   # the sound manager's stop queue's adder (x0 its module)                                     # the character controller's forward speed setter (s0, a second's)
               (0x415300, 93), (0x3353400, 94),                    # the sound manager's job (its phase in w2), the music manager's update
               (0xba72d0, 99))                                     # a save request (the reason in w1, the mode in w2)
 # (a block's start, where to go on when oot_fn says so, id): the player camera's turn back behind Link as he walks
@@ -140,7 +147,14 @@ JUMP_SITES = ((0x627210, 0x625ad8, 56),
               # full carry; a horse's slow-motion jump blend (its step in s10), back to the normal one
               (0x13a39c, 0x13a074, 107), (0x13dad4, 0x13d714, 108), (0x389af24, 0x389ac30, 109), (0x2c3ae24, 0x2c3ae48, 110),
               # the texture data manager's compaction request (+0x308 = 1), left out until a second has passed
-              (0x77727c, 0x777288, 116))
+              (0x77727c, 0x777288, 116),
+              # a resource looked up by an invalid or empty handle (x19 still null where it would be read): the lookup's
+              # own invalid-handle path
+              (0xc93940, 0xc93a18, 118))
+# (a block's start where its function returns at once when oot_fn says so, id): the game's lock-free queue writers' tail
+# branches to the abort that ends the game when the ring is full or was swapped while they copied (each after its
+# epilogue, so a return is the writer's own); the first is the named-value post's
+TAIL_SITES = tuple((off, 119) for off in (0xd2507c, 0x163cc8, 0x3e0ad4, 0x444a80, 0x44c788, 0x4b48c0, 0x57b080, 0x57be18, 0x608bd0, 0x682c7c, 0x9b3020, 0x9b3b94, 0x9b3d3c, 0xba6ed8, 0xba70cc, 0xba7e88, 0xbf8f80, 0xcc2efc, 0xd5e9c4, 0xf07244, 0xf6a188, 0xfc4420, 0x10a5f44, 0x1100b7c, 0x1116a44, 0x111b79c, 0x11d57ec, 0x11dd938, 0x3745680, 0x37484f8, 0x374af44, 0x3759598, 0x375d9e0, 0x375f4cc, 0x376a0a8, 0x376a144, 0x376a1d8, 0x376a274, 0x376a584, 0x376a618, 0x376a6ac, 0x376a73c, 0x376a7c8, 0x376a85c, 0x376a8ec, 0x376a980, 0x376aa2c, 0x376aabc, 0x376ab48, 0x376abdc, 0x376ac6c, 0x376acf0, 0x376ad8c, 0x376ae18, 0x376aeac, 0x376af40, 0x376afe4, 0x376b090, 0x376b134, 0x376b1dc, 0x376b27c, 0x376b314, 0x376b3b4, 0x376b4c0, 0x376b614, 0x376b744, 0x376b874, 0x376b9a4, 0x376bad4, 0x376bc18, 0x376bcb4, 0x376bd54, 0x376bdf8, 0x376be8c, 0x376bf1c, 0x376bfb4, 0x376c04c))
 
 # What each hook is for, as the settings window names it (a game version without a hook's site: that is off).
 FEATURES = (
@@ -153,7 +167,7 @@ FEATURES = (
     ((87, 88), "Damage Taken and Infinite Health"), ((89, 92), "Movement Speed"), ((93, 94), "sound above 60 frames a second"),
     ((95, 98), "the Cheats tab's tools (teleport, flight, free camera, ...)"), ((99, 99), "the Autosave switch"),
     ((101, 106), "Output Resolution"), ((107, 115), "correct game logic above 60 frames a second"),
-    ((116, 116), "texture heap repacking once a second"), ((117, 117), "steady preloading of the next map"),
+    ((116, 116), "texture heap repacking once a second"), ((117, 117), "steady preloading of the next map"), ((118, 119), "the fixes of two crashes (an invalid resource handle, a full lock-free queue)"), ((120, 122), "correct cloth, companion and camera above 60 frames a second"), ((123, 125), "a smaller far shadow map of the towns on cards under 7 GB"), ((126, 126), "steady character shadow map sizes"), ((127, 127), "the fix of a crash entering the adult Lost Woods"),
 )
 
 
@@ -171,6 +185,7 @@ def block_starts(addresses):
     out = [at(found, off) for off, _ in BLOCK_SITES]
     for off, target, _ in JUMP_SITES:
         out += [at(found, off), at(found, target)]
+    out += [at(found, off) for off, _ in TAIL_SITES]
     out += [at(found, SCALE_DYNAMIC), at(found, SCALE_FIXED)]
     return sorted(a for a in out if a is not None)
 
@@ -184,11 +199,13 @@ def hooks(gen, found=None):
     ret = [(at(found, off), ident) for off, ident in RETURN_SITES]
     head = [(at(found, off), ident) for off, ident in HEAD_SITES]
     jump = [(at(found, off), at(found, target), ident) for off, target, ident in JUMP_SITES]
-    absent = [ident for off, ident in block + call + ret + head if off is None] + [ident for off, target, ident in jump if off is None or target is None]
+    tail = [(at(found, off), ident) for off, ident in TAIL_SITES]
+    absent = [ident for off, ident in block + call + ret + head + tail if off is None] + [ident for off, target, ident in jump if off is None or target is None]
     block = [x for x in block if x[0] is not None]; call = [x for x in call if x[0] is not None]
     ret = [x for x in ret if x[0] is not None]; head = [x for x in head if x[0] is not None]
     jump = [x for x in jump if x[0] is not None and x[1] is not None]
-    want = len(block) + len(call) + len(ret) + len(head) + len(jump)
+    tail = [x for x in tail if x[0] is not None]
+    want = len(block) + len(call) + len(ret) + len(head) + len(jump) + len(tail)
     done = 0
     placed = set()
     for path in sorted(glob.glob(os.path.join(gen, "main", "*.cpp"))):
@@ -204,6 +221,10 @@ def hooks(gen, found=None):
             label = "L_%x: {\n" % (BASE + off)
             if s.count(label) == 1 and s.count("L_%x: {\n" % (BASE + target)) == 1:
                 s = s.replace(label, label + "    if (oot_fn(c, %d)) goto L_%x;\n" % (ident, BASE + target), 1); n += 1; placed.add(ident)
+        for off, ident in tail:
+            label = "L_%x: {\n" % (BASE + off)
+            if s.count(label) == 1:
+                s = s.replace(label, label + "    if (oot_fn(c, %d)) return;\n" % ident, 1); n += 1; placed.add(ident)
         for off, ident in call:
             ret_at = BASE + off
             pattern = re.compile(r"(    c->x\[30\] = 0x%xULL;\n(?:    next_pc = [^\n]+;\n)?    )(?:rt_call\(c, ([^;]+)\)|main_([0-9a-f]+)\(c\)); goto L_%x;" % (ret_at, ret_at))
@@ -227,7 +248,7 @@ def hooks(gen, found=None):
                 sys.exit("oot_patches: %s does not include ops.h once" % os.path.basename(path))
             open(path, "w").write(s.replace('#include "ops.h"\n', '#include "ops.h"\n' + HOOK_DECL, 1))
             done += n
-    unplaced = sorted(i for _, i in block + call + ret + head if i not in placed) + sorted(i for _, _, i in jump if i not in placed)
+    unplaced = sorted(set(i for _, i in block + call + ret + head + tail if i not in placed)) + sorted(i for _, _, i in jump if i not in placed)
     if found is None and (done != want or absent):
         sys.exit("oot_patches: %d of %d engine hook sites were found" % (done, want))
     print("oot_patches: %d engine hook sites" % done)
