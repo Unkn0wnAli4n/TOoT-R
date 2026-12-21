@@ -3580,8 +3580,28 @@ void Dispatch(u32 gx,u32 gy,u32 gz,u64 indirect=0){
             &&!contains(tex_reads,chain.images)&&!contains(written,chain.images)&&!contains(written,chain.textures);
         independent|=chain_unsafe;
     }
+    {static const bool scan=std::getenv("OOT_METER_SCAN")!=nullptr; // (diagnostic: compute programs writing blocks of 0x1040)
+     if(scan)for(const auto& [a,b]:buf_writes)if(b-a==0x1040){static std::map<std::pair<u64,u64>,u64> seen;if(++seen[{stage.shader->address,v.cache_key}]%120==1)
+        {u32 w[8]{};const auto at=LookupAddressCpu(a);if(at.cpu_address&&at.available>=32)std::memcpy(w,reinterpret_cast<const void*>(at.cpu_address),32);
+         RT_LOG("meter scan: shader %#llx writes %#llx+0x1040, grid %ux%ux%u, %zu written ranges; first 32 bytes now %08x %08x %08x %08x | %08x %08x %08x %08x",(unsigned long long)stage.shader->address,(unsigned long long)a,gx,gy,gz,buf_writes.size(),w[0],w[1],w[2],w[3],w[4],w[5],w[6],w[7]);}}}
+    // The game's exposure meter: single-workgroup programs add a frame's light sums into the first 16 bytes of a 0x1040 block
+    // that the game reads in its next frame and sets back to zero on the CPU (the adaptation state follows at +0x10). When
+    // the game's zeros had not reached the GPU's copy before the program ran - or the sums were read before they landed - the
+    // sums were doubled or zero for a frame and the exposure jumped: parts of the scene flashed white. The sums are cleared on
+    // the GPU right before the program, so they never depend on the game's zeros arriving (as the other renderers of this
+    // game do). OOT_METER_ZERO=0: off.
+    VkBuffer meter_buffer=VK_NULL_HANDLE;VkDeviceSize meter_offset=0;
+    {static const bool meter_zero=!std::getenv("OOT_METER_ZERO")||std::atoi(std::getenv("OOT_METER_ZERO"))!=0;
+     if(meter_zero&&!indirect&&gx==1&&gy==1&&gz==1&&buf_writes.size()==1&&buf_writes[0].second-buf_writes[0].first==0x1040){
+        const auto at=GpuLookupAddress(buf_writes[0].first);
+        if(at.buffer&&at.available>=16&&!(at.offset&3)){meter_buffer=at.buffer;meter_offset=at.offset;
+            static bool told=false;if(!told){told=true;RT_LOG("exposure meter: its sums are cleared on the GPU before program %#llx adds to them (and any like it)",(unsigned long long)stage.shader->address);}}}}
     u64 indirect_source=0;if(indirect){InitializeIndirectClamp();indirect_source=GuestDeviceAddress(indirect);}
     const auto record_dispatch=[&](VkCommandBuffer cmd){
+        if(meter_buffer){
+            vkCmdFillBuffer(cmd,meter_buffer,meter_offset,16,0);
+            VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
+            vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&barrier,0,nullptr,0,nullptr);}
         // (Ordered after all earlier work, or after independent work only: see above.)
         for(auto* t:written){Transition(cmd,*t,VK_IMAGE_LAYOUT_GENERAL);t->gpu_written=true;}
         u64 slot=0;
