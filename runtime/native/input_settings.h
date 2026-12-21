@@ -89,4 +89,8 @@ bool MenuPointerLive();                        // a menu had the pointer within 
 void Tap(int action, int delay_ms, int hold_ms);
 uint64_t TappedButtons();                      // the buttons such presses hold now (HID thread)
 
+// Cycle Items (hid.cpp, debug_tools.cpp): taps of R (+1) or L (-1) held back from the game while Link is in play; the game
+// thread acts on each new cycle_seq. play_ms: when Link's update last ran (play, not a menu).
+inline std::atomic<long long> play_ms{0};
+inline std::atomic<int> cycle_seq{0}, cycle_dir{0};
 } // namespace input

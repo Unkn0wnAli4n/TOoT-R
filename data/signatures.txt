@@ -1,4 +1,6 @@
 # Made by tools/signatures.py make from the reference version (update v131072). See that file.
+main 1a20 code 4 52802102,2a1f03e1,14f10252,00000000,b9400808,f9400c00,b5000060,0b080000,d65f03c0 ffffffff,ffffffff,fc000000,ffffffff,ffffffff,ffffffff,ff00001f,ffffffff,ffffffff
+main a4c0 code 4 54fff5cb,17ffffe6,00000000,00000000,39412808,36000068,9100e000,d65f03c0,d503237f ff00001f,fc000000,ffffffff,ffffffff,ffffffff,fff8001f,ffffffff,ffffffff,ffffffff
 main 475fc code 4 f9400114,b501e3b4,b9404e68,1e380009,f00261db,d0026238,f946b37b,f9455718,1b097d08 ffffffff,ff00001f,ffffffff,ffffffff,9f00001f,9f00001f,ffffffff,ffffffff,ffffffff
 main 4f1ec code 4 f9464129,eb09011f,54000521,2d558ea0,1e2e1004,2d5696a1,39402aa8,d00261a9,7100011f ffc003ff,ffffffff,ff00001f,ffffffff,ffffffff,ffffffff,ffffffff,9f00001f,ffffffff
 main eb380 code 8 17ffff8d,92800263,17ffffd3,00000000,00000000,00000000,00000000,00000000,d503237f,a9ba7bfd,a9016ffc,a90267fa,910003fd,a9035ff8,a90457f6,a9054ff4,d11a43ff fc000000,ffffffff,fc000000,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff
@@ -7,6 +9,7 @@ main 13a074 code 4 52a85908,1e270101,1e212000,5400196c,39424b48,f9402ff4,3708e2a
 main 13a39c code 4 17fffefb,b940f908,360fe308,17ffff2f,d001e828,bd427be1,bd427fe2,bd4fb500,1e200821 fc000000,ffffffff,fff8001f,fc000000,9f00001f,ffffffff,ffffffff,ffffffff,ffffffff
 main 13d714 code 4 52a85908,1e270101,1e212000,54001e2c,39424b28,370818a8,f94006a0,f9401c08,b4000068 ffffffff,ffffffff,ffffffff,ff00001f,ffffffff,fff8001f,ffffffff,ffffffff,ff00001f
 main 13dad4 code 4 b9408508,7100051f,54ffdb41,14000049,f001e808,2d7e0ba1,bd4fb500,1e200821,1e200842 ffffffff,ffffffff,ff00001f,fc000000,9f00001f,ffffffff,ffffffff,ffffffff,ffffffff
+main 17b6e0 code 4 1e2202a0,94055daf,b9009295,17ffff96,f95de009,b4001c69,d503237f,d10143ff,a9017bfd ffffffff,fc000000,ffffffff,fc000000,ffffffff,ff00001f,ffffffff,ffffffff,ffffffff
 main 20b6f0 code 6 910043e6,aa1303e2,9405d614,17ffff34,00000000,00000000,d503237f,a9bc7bfd,f9000bf7,a90257f6,a9034ff4,910003fd,79402c09 ffffffff,ffffffff,fc000000,fc000000,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff
 main 20d9c0 code 6 f85f83a0,3900241f,17ffffc2,00000000,00000000,00000000,34000b22,d503237f,d100c3ff,a9017bfd,f90013f3,910043fd,f9401008 ffffffff,ffffffff,fc000000,ffffffff,ffffffff,ffffffff,ff00001f,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff
 main 23b9ac code 4 3ccc8000,3c83c000,14000028,2d558c00,1e2e1004,2d569401,39402808,d0025249,7100011f ffffffff,ffffffff,fc000000,ffffffff,ffffffff,ffffffff,ffffffff,9f00001f,ffffffff
@@ -34,6 +37,7 @@ main 4d51e4 code 4 f0019f29,91270129,eb09011f,54001761,f9407a97,2d478682,bd40468
 main 4d5e9c code 4 f0019f29,91270129,eb09011f,54001ae1,f9407a98,2d478682,bd404680,1e222040,f9403b1f 9f00001f,ffc003ff,ffffffff,ff00001f,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff
 main 539df0 code 4 1e230803,bd40e100,1e200880,17ffffe1,f9401408,0f016682,bd41d901,7ea0d421,1e222020 ffffffff,ffffffff,ffffffff,fc000000,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff
 main 5963e0 code 4 d65f0fff,17fffffa,00000000,00000000,d503237f,d105c3ff,a9117bfd,a9126ffc,a91367fa ffffffff,fc000000,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff
+main 596af0 code 6 52800028,390033e8,17ffffdd,00000000,00000000,00000000,d503237f,d102c3ff,a9067bfd,f9003bf9,a9085ff8,a90957f6,a90a4ff4 ffffffff,ffffffff,fc000000,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff
 main 623b60 code 6 54fffde0,f001c648,91119108,17ffffed,00000000,00000000,d503237f,d10103ff,a9017bfd,f90013f5,a9034ff4,910043fd,f00232c8 ff00001f,9f00001f,ffc003ff,fc000000,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,9f00001f
 main 623f10 code 4 91119108,17ffffed,00000000,00000000,d503237f,d10143ff,fd000be8,a901fbfd,f90017f7 ffc003ff,fc000000,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff
 main 624c80 code 6 9109e508,9a800100,a8c27bfd,d65f0fff,17fffff9,00000000,d503237f,d10443ff,6d073bef,6d0833ed,6d092beb,6d0a23e9,a90b7bfd ffffffff,ffffffff,ffffffff,ffffffff,fc000000,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff
@@ -58,6 +62,8 @@ main 935428 code 4 b943112a,3200014a,b903112a,f9400500,52a84e09,1e270121,d0021c0
 main 9354e0 code 4 b943112a,3200014a,b903112a,f9400500,52a84e09,1e270121,f9400008,1e210800,f9403901 ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff
 main 944bf4 code 4 2f00e400,d63f0100,17ffffe9,f9400400,f9400008,f9403901,b0ffdfa8,9137c108,eb08003f ffffffff,ffffffff,fc000000,ffffffff,ffffffff,ffffffff,9f00001f,ffc003ff,ffffffff
 main a68304 code 4 93407d0a,1e230181,1e210800,1e38000c,6b09011f,54001d4d,8b2cc169,eb0a013f,1a89a109 ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ff00001f,ffffffff,ffffffff,ffffffff
+main a6ef20 code 4 f9400d29,f90017e9,b5ffeb89,17ffff62,d503237f,d10203ff,a9027bfd,a9036ffc,a90467fa ffffffff,ffffffff,ff00001f,fc000000,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff
+main a6f690 code 4 3707cdc9,17fffe6b,00000000,00000000,35000081,f9400408,f940a900,14000025,7100083f fff8001f,fc000000,ffffffff,ffffffff,ff00001f,ffffffff,ffffffff,fc000000,ffffffff
 main a7ca9c code 4 72b45b81,72b45b96,f9400280,940001ca,370014a0,8b150260,94c71673,a94b4ff4,a94a57f6 ffffffff,ffffffff,ffffffff,fc000000,fff8001f,ffffffff,fc000000,ffffffff,ffffffff
 main afe1bc code 4 9107c3ff,d65f0fff,7940de69,34fffea9,37201528,bd405a61,1e202028,540013ac,7940ca74 ffffffff,ffffffff,ffffffff,ff00001f,fff8001f,ffffffff,ffffffff,ff00001f,ffffffff
 main b523ac code 4 2a1f03e5,f9000fe8,52800024,97f9b4d6,9121a279,b0020595,912c62b5,52807714,a900e7e0 ffffffff,ffffffff,ffffffff,fc000000,ffffffff,9f00001f,ffc003ff,ffffffff,ffffffff
@@ -74,6 +80,7 @@ main e83040 code 4 bd0e5660,1e220120,14000005,52a89e08,b90e5668,52a890e8,1e27010
 main e83048 code 4 14000005,52a89e08,b90e5668,52a890e8,1e270100,bd0e5a60,1e2202a0,f9468e68,f945a660 fc000000,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff
 main 1087b90 code 4 910003fd,b9400808,910b5015,aa0103f4,aa0003f3,320b0109,320c0508,b9000809,120b7929 ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff
 main 1202ee8 code 4 913c7529,b9015be8,d2814008,f2c0b408,f80142a8,b20817e8,f80042a8,d2a7e008,f2e7f008 ffc003ff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff
+main 1211c00 code 6 f9444400,94a8c031,17ffffa8,00000000,00000000,00000000,d503237f,a9ba7bfd,a9016ffc,a90267fa,910003fd,a9035ff8,a90457f6 ffffffff,fc000000,fc000000,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff
 main 150aec0 code 4 f9400bf5,a8c37bfd,d50323ff,14000001,d503237f,d10543ff,6d0f33ed,6d102beb,6d1123e9 ffffffff,ffffffff,ffffffff,fc000000,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff
 main 150b670 code 4 b9007668,a9424ff4,a8c37bfd,d65f0fff,d503237f,d101c3ff,a9047bfd,a90557f6,a9064ff4 ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff
 main 152a734 code 4 9100c3ff,d65f0fff,00000000,b9400008,340006e8,d503237f,d100c3ff,a9017bfd,a9024ff4 ffffffff,ffffffff,ffffffff,ffffffff,ff00001f,ffffffff,ffffffff,ffffffff,ffffffff
@@ -106,6 +113,7 @@ main 3353684 code 4 f946d339,f9400336,914012da,39626348,36280768,f964d2c8,b989ab
 main 33537c4 code 4 b9891b49,8b090108,381ff11f,39626348,36080648,b948a75b,f9400300,b40107c0,f9401c08 ffffffff,ffffffff,ffffffff,ffffffff,fff8001f,ffffffff,ffffffff,ff00001f,ffffffff
 main 3353954 code 4 b86a690b,2a090169,b82a6909,39626348,361007c8,f9416268,b4000128,f9408d08,1e26900a ffffffff,ffffffff,ffffffff,ffffffff,fff8001f,ffffffff,ff00001f,ffffffff,ffffffff
 main 3353a50 code 4 b869690b,2a0a016a,b829690a,39626348,36300428,39628348,7100051f,54000141,b0005768 ffffffff,ffffffff,ffffffff,ffffffff,fff8001f,ffffffff,ffffffff,ff00001f,9f00001f
+main 33a6860 code 4 12800000,17fffff2,00000000,00000000,d503237f,a9bf7bfd,910003fd,aa0103e0,9747a128 ffffffff,fc000000,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,fc000000
 main 34522d0 code 4 d65f03c0,aa0803e0,176d986a,00000000,f9428800,52800022,12800003,2a0103e1,176a70d8 ffffffff,ffffffff,fc000000,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,fc000000
 main 346c770 code 4 aa1303e0,f9407508,d63f0100,941f5619,f9408668,cb080008,aa1303e0,f900a668,f9400268 ffffffff,ffffffff,ffffffff,fc000000,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff
 main 3485cc4 code 4 a9417bfd,fc4307e8,d65f0fff,2d558400,1e2e1002,b900043f,9000c009,1e201840,1e211801 ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,ffffffff,9f00001f,ffffffff,ffffffff
@@ -161,6 +169,9 @@ main 4e6c060 data 4 381ff11f,f85b03b4,39400288,34000a08,b0024328,91018108,f94001
 main 4e78e28 data 4 3818c3bf,f81803a8,52800808,b81883a8,f0027368,9138a108,f9400108,f9400508,f940a900 ffffffff,ffffffff,ffffffff,ffffffff,9f00001f,ffc003ff,ffffffff,ffffffff,ffffffff
 main 4e78e28 data 4 35fffbc9,14000010,2a1f03e9,17ffffb4,d0027373,9138a273,17fffc7c,f9401fe1,d10203a0 ff00001f,fc000000,ffffffff,fc000000,9f00001f,ffc003ff,fc000000,ffffffff,ffffffff
 main 4e78e28 data 4 72b7cd21,72ad7dc2,f9400100,940e070f,d00270c8,f9471508,f902451f,17ffffb9,f95df679 ffffffff,ffffffff,ffffffff,fc000000,9f00001f,ffc003ff,ffffffff,fc000000,ffffffff
+main 4e7cfa8 data 4 a9bd7bfd,f9000bf5,a9024ff4,910003fd,f0025d68,913ea108,f9400108,b9453908,71000d1f ffffffff,ffffffff,ffffffff,ffffffff,9f00001f,ffc003ff,ffffffff,ffffffff,ffffffff
+main 4e7cfa8 data 4 54000061,79402808,37580048,97fff09c,90025d48,913ea108,f9403660,f9400108,39563108 ff00001f,ffffffff,fff8001f,fc000000,9f00001f,ffc003ff,ffffffff,ffffffff,ffffffff
+main 4e7cfa8 data 4 390ca67f,394ca268,7100051f,540003e0,d0025d28,913ea108,f9400108,b9453109,7100113f ffffffff,ffffffff,ffffffff,ff00001f,9f00001f,ffc003ff,ffffffff,ffffffff,ffffffff
 main 4e96888 data 4 b940cd08,b940d12a,2a080149,37f804e9,f0026fa9,91222129,f9400129,f9402129,f940352b ffffffff,ffffffff,ffffffff,fff8001f,9f00001f,ffc003ff,ffffffff,ffffffff,ffffffff
 main 4e96888 data 4 36f8008b,32070108,b906a408,17ffff1e,d002676b,9122216b,f940016b,f940216b,f940356d fff8001f,ffffffff,ffffffff,fc000000,9f00001f,ffc003ff,ffffffff,ffffffff,ffffffff
 main 4e96888 data 4 b940d12a,2a080149,36f80049,d65f03c0,900255e9,91222129,f9400129,f9402129,f940352b ffffffff,ffffffff,fff8001f,ffffffff,9f00001f,ffc003ff,ffffffff,ffffffff,ffffffff

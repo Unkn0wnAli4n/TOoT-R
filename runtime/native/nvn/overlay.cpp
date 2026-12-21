@@ -174,6 +174,8 @@ const std::vector<Row>& Rows() {
         {"Game", "Game Language", &S::language, {{"English (US)", 0}, {"English (UK)", 1}, {"French (France)", 2}, {"French (Canada)", 3}, {"German", 4}, {"Italian", 5}, {"Spanish (Spain)", 6}, {"Spanish (Latin America)", 7}, {"Portuguese (Brazil)", 8}, {"Dutch", 9}, {"Polish", 10}, {"Russian", 11}, {"Japanese", 12}, {"Korean", 13}, {"Chinese (Simplified)", 14}, {"Chinese (Traditional)", 15}},
          "The language of the game's text. The voices' language is the game's own option. Takes effect after a restart.", false, true},
         {"Game", "Skip Opening", &S::skip_opening, {{"Off", 0}, {"On", 1}}, "A new game starts with Link awake in his house: the opening's two movies are not played. Everything the opening sets is still set. Later cutscenes are not affected.", false, false},
+        {"Game", "Cycle Items", &S::cycle_items, {{"Off", 0}, {"Last Used", 1}, {"Basic", 2}, {"+ Bombs", 3}, {"+ Tools", 4}},
+         "A quick tap of R or L changes the item on ZR without opening the item row; holding R or L still opens it, a quarter of a second later. Last Used swaps back to the item that was on ZR before. Basic steps through the item's group: the bow and its magic arrows, the bottles, or the three spells (R forward, L back); + Bombs adds bombs and bombchus; + Tools adds the hookshot and hammer, and the slingshot and boomerang.", false, false},
 
         {"Cheats", "Infinite Health", &S::cheat_health, {{"Off", 0}, {"On", 1}}, "Link's hearts stay full: no hit takes any of them.", false, false},
         {"Cheats", "Infinite Rupees", &S::cheat_rupees, {{"Off", 0}, {"On", 1}}, "Rupees never go down: spending them gives them back.", false, false},

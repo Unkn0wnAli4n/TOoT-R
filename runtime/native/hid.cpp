@@ -240,6 +240,26 @@ NpadState ReadPad(u32 id, u32 requested_style) {
     MouseCamera(cfg, state);
     state.buttons |= input::TappedButtons(); // (clicks in the game's menus: engine_hooks.cpp)
     nvn::overlay::FilterInput(state.buttons, state.lx, state.ly, state.rx, state.ry, key); // (the settings window takes input while open)
+    {   // Cycle Items: while Link is in play, R and L reach the game only once held a quarter of a second; a shorter tap
+        // stays with us and changes the item on ZR (debug_tools.cpp CycleItem). Menus get R and L at once.
+        const int level = gfx::Current().cycle_items;
+        const long long now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        const bool in_play = level && now - input::play_ms.load(std::memory_order_relaxed) < 150;
+        static long long down_at[2] = {0, 0}; static bool passed[2] = {false, false}, held_back[2] = {false, false};
+        for (int k = 0; k < 2; ++k) {
+            const int bit = k ? 7 : 6; // (6 L, 7 R)
+            const bool down = state.buttons >> bit & 1;
+            if (down && !held_back[k] && !passed[k]) { if (in_play) { held_back[k] = true; down_at[k] = now; } else passed[k] = true; }
+            if (held_back[k]) {
+                if (!down) { // (let go within the time: a tap)
+                    held_back[k] = false;
+                    input::cycle_dir.store(k ? 1 : -1, std::memory_order_relaxed); input::cycle_seq.fetch_add(1, std::memory_order_release);
+                } else if (now - down_at[k] >= 250) { held_back[k] = false; passed[k] = true; } // (held: the game's row from here)
+                else state.buttons &= ~(1ULL << bit);
+            }
+            if (!down) passed[k] = false;
+        }
+    }
     set(16, state.lx < -16384); set(17, state.ly > 16384);
     set(18, state.lx > 16384); set(19, state.ly < -16384);
     set(20, state.rx < -16384); set(21, state.ry > 16384);

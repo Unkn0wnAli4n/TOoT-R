@@ -539,6 +539,96 @@ bool IsPlayer(u64 actor) {
 }
 } // namespace
 
+
+// ---- Cycle Items (the Game tab's row; hid.cpp holds back R and L taps in play) ----
+// A tap puts on ZR the next (R) or previous (L) item of the ZR item's group that the game would list in its own item row,
+// through the pouch manager's own setter (the quick-switch's reason, as the game's row does); Last Used puts back the item
+// on ZR before this one. The pouch's functions and places as another recomp of this game found them (GPL-3).
+namespace cycle {
+constexpr int Items = 54;
+u64 GameCall(Cpu* c, u64 fn, std::initializer_list<u64> args) {
+    if (!fn) return 0;
+    Call call{c}; int i = 0;
+    for (u64 a : args) c->x[i++] = a;
+    call.Run(fn);
+    return c->x[0];
+}
+bool IsBottle(int item) { return (item >= 14 && item <= 17) || item == 50; }
+// the items the game would list for Link's age now, as bits by item number; false when the pouch cannot be walked
+bool Listable(Cpu* c, u64 mgr, int age, u64* out) {
+    const u64 array_fn = G(0x80a8f690), count_fn = G(0x80021a20), slot_fn = G(0x80a8ef20), short_fn = G(0x8002a4c0),
+              item_fn = G(0x833c6860), list_fn = G(0x805b6af0);
+    if (!array_fn || !count_fn || !slot_fn || !short_fn || !item_fn || !list_fn) return false;
+    Call frame{c};
+    const u64 scr = frame.Stack(0x40); // (the slot query's two out values)
+    const u64 array = GameCall(c, array_fn, {mgr, 0});
+    const int n = array ? (int)(s32)GameCall(c, count_fn, {array}) : 0;
+    if (n < 1 || n > 64) return false;
+    u64 v = 0;
+    for (int i = 0; i < n; ++i) {
+        Store<u32>(scr, 0xffffffffu); Store<u32>(scr + 4, 0);
+        const u64 actor = GameCall(c, slot_fn, {mgr, 0, (u64)(u32)i, scr, scr + 4});
+        const u64 name = Readable(actor) ? GameCall(c, short_fn, {actor}) : 0;
+        if (!Readable(name) || !Readable(Load<u64>(name)) || !Load<u8>(Load<u64>(name))) continue; // (an empty slot)
+        const s32 bottle = Load<s32>(scr);
+        const int item = IsBottle(bottle) ? bottle : (int)(s32)GameCall(c, item_fn, {mgr, name});
+        if (item < 0 || item >= Items) continue;
+        if (GameCall(c, list_fn, {mgr, name, (u64)(u32)bottle, actor, (u64)age}) & 1) v |= 1ull << item;
+    }
+    *out = v;
+    return true;
+}
+int zr_now[2] = {-1, -1}, zr_before[2] = {-1, -1}; // (per age: the item on ZR and the one before it, for Last Used)
+void Follow(Cpu* c, u64 mgr, int age) {
+    const int cur = (int)(s32)GameCall(c, G(0x8019b6e0), {mgr, (u64)age, 1});
+    if (cur >= 0 && cur < Items && cur != zr_now[age]) { zr_before[age] = zr_now[age]; zr_now[age] = cur; }
+}
+void Cycle(Cpu* c, int dir, int level) {
+    const u64 mgr = Load<u64>(G(0x84e98e28)), ui = Load<u64>(G(0x84e9cfa8));
+    const u64 get_fn = G(0x8019b6e0), set_fn = G(0x81231c00);
+    if (!Readable(mgr) || !Readable(ui) || !get_fn || !set_fn) return;
+    const int age = Load<u8>(ui + 0x5c0) & 1; // (the pouch's: 0 the adult, 1 the child)
+    const int cur = (int)(s32)GameCall(c, get_fn, {mgr, (u64)age, 1});
+    u64 ok = 0;
+    if (!Listable(c, mgr, age, &ok)) return;
+    static const bool trace = std::getenv("OOT_CYCLE_TRACE") != nullptr;
+    if (trace) RT_LOG("cycle: %s, age %d, item on ZR %d, listable %#llx, level %d", dir > 0 ? "R" : "L", age, cur, (unsigned long long)ok, level);
+    const auto put = [&](int item) { GameCall(c, set_fn, {mgr, (u64)age, (u64)item, 1}); zr_before[age] = cur; zr_now[age] = item; if (trace) RT_LOG("cycle: item %d -> %d", cur, item); };
+    if (level == 1) { // Last Used
+        Follow(c, mgr, age);
+        const int item = zr_before[age];
+        if (item >= 0 && item != cur && (ok >> item & 1)) put(item);
+        return;
+    }
+    static const struct { int level; int items[6]; } groups[] = {
+        {2, {30, 46, 47, 48, -1}},       // the bow, Fire, Ice and Light Arrows
+        {2, {14, 15, 16, 17, 50, -1}},   // the bottles
+        {2, {10, 11, 12, -1}},           // Din's Fire, Farore's Wind, Nayru's Love
+        {3, {2, 9, -1}},                 // the Bomb, the Bombchu
+        {4, {5, 6, 7, -1}},              // the Hookshot or Longshot, the Megaton Hammer
+        {4, {4, 3, -1}},                 // the Slingshot, the Boomerang
+    };
+    for (const auto& g : groups) {
+        if (g.level > level) continue;
+        int n = 0, at = -1;
+        while (g.items[n] >= 0) { if (g.items[n] == cur) at = n; ++n; }
+        if (at < 0) continue;
+        for (int step = 1; step < n; ++step) { const int item = g.items[((at + dir * step) % n + n) % n]; if (ok >> item & 1) { put(item); return; } }
+        return;
+    }
+}
+void Tick(Cpu* c) { // (Link's update: play)
+    input::play_ms.store(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(), std::memory_order_relaxed);
+    const int level = gfx::Current().cycle_items;
+    static int seen = input::cycle_seq.load();
+    const int seq = input::cycle_seq.load(std::memory_order_acquire);
+    if (level == 1) { static u64 n = 0; if (n++ % 12 == 0) { const u64 mgr = Load<u64>(G(0x84e98e28)), ui = Load<u64>(G(0x84e9cfa8)); if (Readable(mgr) && Readable(ui)) Follow(c, mgr, Load<u8>(ui + 0x5c0) & 1); } }
+    if (seq == seen) return;
+    seen = seq;
+    if (level) Cycle(c, input::cycle_dir.load(std::memory_order_relaxed), level);
+}
+} // namespace cycle
+
 void PlayerUpdate(Cpu* c, unsigned long long actor) {
     flight_actor = 0;
     if (!Ready()) return;
@@ -551,6 +641,7 @@ void PlayerUpdate(Cpu* c, unsigned long long actor) {
     static std::mutex one;
     std::unique_lock lock{one, std::try_to_lock};
     if (!lock.owns_lock()) return;
+    cycle::Tick(c);
     static const bool off = std::getenv("OOT_NO_TOOLS") != nullptr;
     if (!off && Ready()) Update(c, actor, components);
 }
