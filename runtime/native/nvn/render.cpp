@@ -101,6 +101,15 @@ u64 frame_bails=0,frame_fallbacks=0,frame_groups=0,frame_cond_drawn=0,frame_cond
 // its depth pre-pass left as a hole that bloom blew up - Link, vines, trees glowing for single frames.
 // (the settings window's Occlusion Tests, read at start; OOT_OCC_QUERIES=0|1 overrides)
 bool OcclusionQueries(){static const bool on=[]{const char* e=std::getenv("OOT_OCC_QUERIES");return e?std::atoi(e)!=0||!*e:gfx::Current().occlusion!=0;}();return on;}
+// How the counts reach the game (with occlusion tests on). The game reads its samples reports back on the CPU a frame or two
+// later and leaves out of its draw lists what counted 0. CPU (the default): each report reads "visible" when recorded, as
+// with the tests off - so conditional draws need no predicates on the GPU - and once the submission that ran its queries
+// has finished, their sum is written over it, unless the game or another report has used the slot since. GPU
+// (OOT_OCC_MODE=gpu, as before): a compute pass per batch adds the queries into each report and makes predicates, which
+// cost more GPU and recording time than the left-out draws saved (Castle Town: 76 -> 65 fps).
+bool OcclusionOnCpu(){static const bool cpu=[]{const char* e=std::getenv("OOT_OCC_MODE");return !(e&&std::string(e)=="gpu");}();return OcclusionQueries()&&cpu;}
+struct OcclusionCpu{VkQueryPool run_pool=VK_NULL_HANDLE;u32 run_start=~0u;std::mutex mutex;std::unordered_map<u64,u64> seq; // (seq: the executor's and the batch completions', under mutex)
+    std::atomic<u64> written{0},zero{0},stale{0},unsure{0};} occ_cpu;
 struct RunNote { u32 draws = 0, mesh = 0, colour = 0, not_run = 0; } run_note;
 bool samples_run_open = false; u64 samples_run_batch = 0; // a samples reset whose report has not come; the submission it began in
 u64 run_split=0;
@@ -4111,6 +4120,7 @@ void ResetRenderCounter(u32 counter) {
     static const bool counter_check=std::getenv("OOT_COUNTER_CHECK")!=nullptr;
     if(!gpu_counters.ready||counter_check)AfterFlush([]{samples.value=0;}); // (the CPU total)
     if(!gpu_counters.ready)return;
+    if(OcclusionOnCpu()){occ_cpu.run_start=SplitSegment();occ_cpu.run_pool=samples.pool;return;} // (the run's queries start here)
     gpu_counters.pending.push_back({0,SplitSegment(),~0u,2,0});
     gpu_counters.last_report=0;
 }
@@ -4288,7 +4298,28 @@ void ReportRenderCounter(u32 counter,u64 address,bool flag_applied) {
         if(cls&~keep){
             SetKnownReport(address,4096);gpu_counters.reports.erase(address);
             PrepareHostWrite(address,16);out[0]=4096;out[1]=GuestTimestampNs();
-            if(gpu_counters.ready){gpu_counters.pending.push_back({0,SplitSegment(),~0u,2,0});gpu_counters.last_report=0;} // (its queries belong to no report)
+            if(OcclusionOnCpu()){occ_cpu.run_start=~0u;++occ_cpu.unsure;}
+            else if(gpu_counters.ready){gpu_counters.pending.push_back({0,SplitSegment(),~0u,2,0});gpu_counters.last_report=0;} // (its queries belong to no report)
+            return;}
+        if(OcclusionOnCpu()){ // (a sure run: "visible" now, its count once its queries have run)
+            const u64 stamp=GuestTimestampNs();
+            SetKnownReport(address,4096);gpu_counters.reports.erase(address);
+            PrepareHostWrite(address,16);out[0]=4096;out[1]=stamp;
+            u64 seq;{std::lock_guard l{occ_cpu.mutex};seq=++occ_cpu.seq[address];}
+            const u32 start=occ_cpu.run_start;occ_cpu.run_start=~0u;
+            if(!gpu_counters.ready||start==~0u||occ_cpu.run_pool!=samples.pool){++occ_cpu.unsure;return;}
+            const u32 end=SplitSegment();
+            if(occ_cpu.run_pool!=samples.pool||end<=start){++occ_cpu.unsure;return;} // (the ring switched sets meanwhile)
+            AfterFlush([pool=samples.pool,start,end,address,seq,stamp]{
+                std::vector<u64> r((size_t)(end-start)*2);
+                const VkResult got=vkGetQueryPoolResults(Vk().device,pool,start,end-start,r.size()*8,r.data(),16,VK_QUERY_RESULT_64_BIT|VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+                u64 sum=0;bool all=got==VK_SUCCESS||got==VK_NOT_READY;
+                for(u32 i=0;i<end-start&&all;++i){if(!r[2*i+1])all=false;sum+=r[2*i];}
+                if(!all){++occ_cpu.unsure;return;} // (a query that never began: the report stays visible)
+                auto* o=static_cast<u64*>(ResolveAddress(address,16));
+                bool current;{std::lock_guard l{occ_cpu.mutex};current=occ_cpu.seq[address]==seq;}
+                if(!o||o[1]!=stamp||!current){++occ_cpu.stale;return;} // (the slot was used again)
+                PrepareHostWrite(address,8);o[0]=sum;++occ_cpu.written;if(!sum)++occ_cpu.zero;});
             return;}
     }
     if(counter==1){NotePendingReport(address);EraseKnownReport(address);}
@@ -4566,7 +4597,9 @@ void ExecuteSegmentsParallel(const std::vector<ParallelSegment>& segments,const 
     // (2026-11-16: with the game's occlusion reports no longer counted - OcclusionQueries above - these groups show no such
     // frame resolved ahead either: 0 in 5,300 frames at the door, 0 spikes in the woods. So the fault lay in the counts
     // of runs resolved ahead, and they are resolved ahead again unless the counts are on. OOT_SERIAL_DEPTH_PASSES=1: in order.)
-    {static const bool all=std::getenv("OOT_PARALLEL_DEPTH_PASSES")!=nullptr||(!OcclusionQueries()&&std::getenv("OOT_SERIAL_DEPTH_PASSES")==nullptr);
+    // (CPU counts, OcclusionOnCpu: each report's queries are taken in command order as it is committed, so groups resolved
+    // ahead count right: they are resolved ahead with the counts on too)
+    {static const bool all=std::getenv("OOT_PARALLEL_DEPTH_PASSES")!=nullptr||((!OcclusionQueries()||OcclusionOnCpu())&&std::getenv("OOT_SERIAL_DEPTH_PASSES")==nullptr);
      if(!all&&depth_writing>other){
         main_state=entry_state;fast_draw.valid=false;fast_draw_allowed=false;
         for(const auto& segment:segments)ExecuteSegmentSerial(*segment.list,segment.begin,segment.end);
@@ -4741,6 +4774,8 @@ void NextFrame() {
     if (LogThisFrame()) RT_LOG("==== logged frame %llu", (unsigned long long)frame_number);
 }
 void ReportPredicateStats() {
+    if(OcclusionOnCpu())RT_LOG("occlusion counts (CPU): %llu written (%llu of them 0), %llu stale, %llu left visible",
+        (unsigned long long)occ_cpu.written.exchange(0),(unsigned long long)occ_cpu.zero.exchange(0),(unsigned long long)occ_cpu.stale.exchange(0),(unsigned long long)occ_cpu.unsure.exchange(0));
     RT_LOG("conditional draws: %llu drawn as depth tested, %llu decided on the CPU, %llu after a flush, %llu bracketed GPU, %llu with a predicate dispatch; %llu report passes for %llu reports; %llu waited for submitted reports (%.2f ms a frame)",
         (unsigned long long)predicate_stats.depth_tested,(unsigned long long)predicate_stats.cpu,(unsigned long long)predicate_stats.flushed,(unsigned long long)predicate_stats.bracketed,(unsigned long long)predicate_stats.dispatched,
         (unsigned long long)predicate_stats.processing,(unsigned long long)predicate_stats.processed_reports,(unsigned long long)predicate_stats.waited,predicate_stats.wait_ns/300e6);
