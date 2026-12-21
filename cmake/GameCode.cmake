@@ -30,6 +30,16 @@ else()
     # defeats store forwarding.
     target_compile_options(game_code PRIVATE -O2 -w ${ARCH_FLAGS} -fno-strict-aliasing -fno-slp-vectorize)
     # Single huge functions: optimization time grows superlinearly, so build them at -O1.
+    # Profile-guided optimisation (tools/build_game.py): OOT_PGO=generate counts where the game's time goes
+    # (a training build); OOT_PGO=<file.profdata> builds with those counts, so the hot code is laid out and
+    # inlined for how the game is played. Functions the training never ran have no profile and are built as
+    # without one.
+    set(OOT_PGO "" CACHE STRING "generate, or a .profdata file")
+    if(OOT_PGO STREQUAL "generate")
+        target_compile_options(game_code PRIVATE -fprofile-instr-generate)
+    elseif(OOT_PGO)
+        target_compile_options(game_code PRIVATE "-fprofile-instr-use=${OOT_PGO}")
+    endif()
     foreach(src ${GAME_SOURCES})
         if(src MATCHES "_big_[0-9]+\\.cpp$")
             set_source_files_properties(${src} PROPERTIES COMPILE_OPTIONS "-O1")

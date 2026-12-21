@@ -96,7 +96,41 @@ def compiler_id():
         fail("clang++ not found (the installer normally sets it up)")
 
 
-def game_key(data):
+PGO_PROFILE = os.path.join(ROOT, "data", "pgo", "game.profdata.xz")
+
+
+def pgo_mode(work, generate, off):
+    """Profile-guided optimisation of the game code: "generate" (a training build), the path of the profile to build
+    with, or "" (none). The profile (data/pgo, from tools/pgo_merge.py) is used when this clang can read it."""
+    if generate:
+        return "generate"
+    if off or os.environ.get("OOT_NO_PGO") == "1" or not os.path.exists(PGO_PROFILE):
+        return ""
+    with open(PGO_PROFILE, "rb") as f:
+        digest = hashlib.sha256(f.read()).hexdigest()[:16]
+    path = os.path.join(work, f"pgo-{digest}.profdata")
+    if not os.path.exists(path):
+        import lzma
+        with lzma.open(PGO_PROFILE) as f, open(path + ".tmp", "wb") as out:
+            shutil.copyfileobj(f, out)
+        os.replace(path + ".tmp", path)
+    # (an older clang cannot read a newer profile's format: then the game is built without it)
+    probe = os.path.join(work, "pgo-probe.cpp")
+    with open(probe, "w") as f:
+        f.write("int main() { return 0; }\n")
+    test = subprocess.run(["clang++", "-c", "-O2", "-w", f"-fprofile-instr-use={path}", probe, "-o", probe + ".o"],
+                          capture_output=True, text=True)
+    for leftover in (probe, probe + ".o"):
+        if os.path.exists(leftover):
+            os.remove(leftover)
+    if test.returncode != 0:
+        log("the game code is built without its profile: this clang cannot read it (" +
+            (test.stderr.strip().splitlines() or ["?"])[-1][:160] + ")")
+        return ""
+    return path
+
+
+def game_key(data, pgo=""):
     """Hash of every input of the generated game code: the tools, and this game's own code and places."""
     h = hashlib.sha256()
     files = []
@@ -119,6 +153,8 @@ def game_key(data):
         h.update(("exefs " + patches).encode())
     h.update(compiler_id().encode())
     h.update(" ".join(TOOLCHAIN).encode())
+    if pgo:  # (a training build, or which profile: its file name holds its digest)
+        h.update(("pgo " + os.path.basename(pgo)).encode())
     return h.hexdigest()[:16]
 
 
@@ -289,8 +325,8 @@ def generate(tools, data, work):
     return gen
 
 
-def build_game_code(tools, data, work, jobs):
-    key = game_key(data)
+def build_game_code(tools, data, work, jobs, pgo=""):
+    key = game_key(data, pgo)
     lib_name = "libgame_code.a"
     cached = os.path.join(work, f"game_code-{key}.a")
     if os.path.exists(cached):
@@ -302,7 +338,9 @@ def build_game_code(tools, data, work, jobs):
     gen = generate(tools, data, work)
     build = os.path.join(work, "game-build")
     shutil.rmtree(build, ignore_errors=True)
-    cmake_configure(ROOT, build, [f"-DGEN_DIR={gen}", "-DOOT_GAME_ONLY=ON"])
+    cmake_configure(ROOT, build, [f"-DGEN_DIR={gen}", "-DOOT_GAME_ONLY=ON", f"-DOOT_PGO={pgo}"])
+    if pgo:
+        log("profile-guided: " + ("a training build (counts written to <data>/pgo)" if pgo == "generate" else os.path.basename(pgo)))
     step("compile")
     run(["cmake", "--build", build, "--target", "game_code", "-j", str(jobs)])
     for old in glob.glob(os.path.join(work, "game_code-*.a")):
@@ -346,12 +384,13 @@ def write_symbols(exe, out):
         log(f"function names not written: {error}")
 
 
-def build_runtime(game_lib, work, prefix, jobs, debug):
+def build_runtime(game_lib, work, prefix, jobs, debug, pgo=""):
     build = os.path.join(work, "runtime-build")
     # (NVIDIA DLSS is built in only with NVIDIA's SDK, which is never part of this project: OOT_NGX_SDK=<its folder>)
     ngx = os.environ.get("OOT_NGX_SDK", "")
     cmake_configure(ROOT, build, [f"-DOOT_GAME_LIB={game_lib}", f"-DCMAKE_INSTALL_PREFIX={prefix}",
-                                  f"-DOOT_DEBUG_INFO={'ON' if debug else 'OFF'}", f"-DOOT_NGX_SDK={ngx}"])
+                                  f"-DOOT_DEBUG_INFO={'ON' if debug else 'OFF'}", f"-DOOT_NGX_SDK={ngx}",
+                                  f"-DOOT_PGO_GENERATE={'ON' if pgo == 'generate' else 'OFF'}"])
     run(["cmake", "--build", build, "-j", str(jobs)])
     write_symbols(os.path.join(build, "tootr.exe"), os.path.join(prefix, "tootr.sym"))
     run(["cmake", "--install", build] + ([] if debug else ["--strip"]))
@@ -369,6 +408,8 @@ def main():
     ap.add_argument("--work", help="build cache (default: <data>/build)")
     ap.add_argument("-j", "--jobs", type=int, default=0)
     ap.add_argument("--debug", action="store_true", help="keep debug info in the runtime (development)")
+    ap.add_argument("--pgo-generate", action="store_true", help="a PGO training build of the game code (development)")
+    ap.add_argument("--no-pgo", action="store_true", help="build the game code without its profile (or OOT_NO_PGO=1)")
     ap.add_argument("--toolchain", help="CMake toolchain file for the game and runtime (cross builds)")
     a = ap.parse_args()
     data = os.path.abspath(a.data)
@@ -386,9 +427,10 @@ def main():
     tools = build_tools(work, jobs)
     step("check")
     extract(a.nup and os.path.abspath(a.nup), tools, data)
-    game_lib = build_game_code(tools, data, work, jobs)
+    pgo = pgo_mode(work, a.pgo_generate, a.no_pgo)
+    game_lib = build_game_code(tools, data, work, jobs, pgo)
     step("runtime")
-    build_runtime(game_lib, work, prefix, jobs, a.debug)
+    build_runtime(game_lib, work, prefix, jobs, a.debug, pgo)
     log("done: " + os.path.join(prefix, "tootr" + EXE))
 
 

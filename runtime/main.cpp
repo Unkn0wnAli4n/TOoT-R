@@ -14,6 +14,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#ifdef OOT_PGO_GENERATE
+#include <chrono>
+#include <filesystem>
+#include <thread>
+#endif
 
 #ifdef __linux__
 #include <sys/prctl.h>
@@ -68,6 +73,31 @@ static void RaiseDriverShaderCaches() {
     set("MESA_SHADER_CACHE_MAX_SIZE", "10G");
 }
 
+#ifdef OOT_PGO_GENERATE
+// A PGO training build (tools/build_game.py --pgo-generate): the game is normally ended by closing or killing it, not
+// by returning from main, so the counts are written every 30 s (each time all of them since the start) to
+// LLVM_PROFILE_FILE (default <data>/pgo/game-<pid>.profraw), the last whole one kept.
+extern "C" int __llvm_profile_write_file(void);
+extern "C" void __llvm_profile_set_filename(const char*);
+static void StartPgoWriter(const std::string& data_dir) {
+    std::string path;
+    if (const char* env = std::getenv("LLVM_PROFILE_FILE")) path = env;
+    else {
+        std::filesystem::create_directories(data_dir + "/pgo");
+        path = data_dir + "/pgo/game-" + std::to_string(getpid()) + ".profraw";
+    }
+    std::thread([path] {
+        // (written beside it and renamed: a game killed while the counts are written leaves the last whole file)
+        const std::string part = path + ".part";
+        __llvm_profile_set_filename(part.c_str());
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::seconds(30));
+            if (__llvm_profile_write_file() == 0) std::filesystem::rename(part, path);
+        }
+    }).detach();
+}
+#endif
+
 namespace rt { void StartProfiler(); }
 using rt::StartProfiler;
 int main(int argc, char** argv) {
@@ -90,6 +120,9 @@ int main(int argc, char** argv) {
     std::string data_dir;
     if (argc > 1) data_dir = argv[1];
     else data_dir = DataDir();
+#ifdef OOT_PGO_GENERATE
+    StartPgoWriter(data_dir);
+#endif
 
     // OOT_DEBUG_ATTACH=1 lets a debugger attach (gdb -p) despite Yama ptrace_scope=1.
 #ifdef __linux__
