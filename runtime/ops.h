@@ -159,24 +159,52 @@ OP void LockGranule(ExclusiveGranule& g) {
     while (__atomic_exchange_n(&g.lock, 1u, __ATOMIC_ACQUIRE)) while (__atomic_load_n(&g.lock, __ATOMIC_RELAXED)) __builtin_ia32_pause();
 }
 OP void UnlockGranule(ExclusiveGranule& g) { __atomic_store_n(&g.lock, 0u, __ATOMIC_RELEASE); }
+// The granule's version doubles as its busy flag (bit 0) by default; OOT_EXCLUSIVE_LOCK=1 uses the separate lock as
+// before. A store claims the granule by setting the flag on the version it loaded, in one step, which fails at once
+// if another store hit the granule since the load or holds it now; then it swaps the value in and releases the
+// granule with the next version. So a store never waits: under the lock, a store whose version had already moved on
+// still queued for the lock to find that out, and the game's job threads, which make these stores on a few shared
+// words all the time, spun there (the hottest stretches of the whole game's code in the Market were that spin).
+extern bool exclusive_locked;
+OP u32 GranuleVersion(ExclusiveGranule& g) {
+    for (int spins = 0;; ++spins) {
+        const u32 version = __atomic_load_n(&g.version, __ATOMIC_ACQUIRE);
+        if (__builtin_expect(!(version & 1), 1)) return version;
+        __builtin_ia32_pause(); // (a store is between its claim and its release: two instructions)
+    }
+}
 template <typename T> OP T ExclusiveLoad(Cpu* c, u64 a, int acc) {
-    c->excl_version = __atomic_load_n(&GranuleFor(a).version, __ATOMIC_ACQUIRE);
+    c->excl_version = GranuleVersion(GranuleFor(a));
     T v = __atomic_load_n(reinterpret_cast<T*>(a), Ordered(acc) ? __ATOMIC_ACQUIRE : __ATOMIC_RELAXED);
     c->excl_valid = true;
     c->excl_addr = a;
     c->excl_value = v;
     return v;
 }
+// Claims the granule for a store that loaded `version`; false: the store fails.
+OP bool ClaimGranule(ExclusiveGranule& g, u32 version) {
+    if (__builtin_expect(exclusive_locked, 0)) {
+        LockGranule(g);
+        // (versions go by two in both modes)
+        if (g.version == version) return true;
+        UnlockGranule(g);
+        return false;
+    }
+    if (__atomic_load_n(&g.version, __ATOMIC_RELAXED) != version) return false; // (without taking the cache line)
+    return __atomic_compare_exchange_n(&g.version, &version, version | 1, false, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
+}
+OP void ReleaseGranule(ExclusiveGranule& g, u32 version, bool stored) {
+    __atomic_store_n(&g.version, stored ? version + 2 : version, __ATOMIC_RELEASE);
+    if (__builtin_expect(exclusive_locked, 0)) UnlockGranule(g);
+}
 template <typename T> OP u32 ExclusiveStore(Cpu* c, u64 a, T v, int acc) {
     if (!c->excl_valid || c->excl_addr != a) { c->excl_valid = false; return 1; }
     c->excl_valid = false;
     auto& g = GranuleFor(a);
-    LockGranule(g);
+    if (!ClaimGranule(g, c->excl_version)) return 1;
     T expected = static_cast<T>(c->excl_value);
-    const bool ok = g.version == c->excl_version &&
-        __atomic_compare_exchange_n(reinterpret_cast<T*>(a), &expected, v, false, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
-    if (ok) __atomic_store_n(&g.version, g.version + 1, __ATOMIC_RELEASE);
-    UnlockGranule(g);
+    const bool ok = __atomic_compare_exchange_n(reinterpret_cast<T*>(a), &expected, v, false, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
+    ReleaseGranule(g, c->excl_version, ok);
     (void)acc;
     return ok ? 0 : 1;
 }
@@ -189,7 +217,7 @@ OP u32 op_ExclusiveWriteMemory16(Cpu* c, u64 a, u16 v, int acc) { return Exclusi
 OP u32 op_ExclusiveWriteMemory32(Cpu* c, u64 a, u32 v, int acc) { return ExclusiveStore<u32>(c, a, v, acc); }
 OP u32 op_ExclusiveWriteMemory64(Cpu* c, u64 a, u64 v, int acc) { return ExclusiveStore<u64>(c, a, v, acc); }
 OP V128 op_ExclusiveReadMemory128(Cpu* c, u64 a, int) {
-    c->excl_version = __atomic_load_n(&GranuleFor(a).version, __ATOMIC_ACQUIRE);
+    c->excl_version = GranuleVersion(GranuleFor(a));
     u128 v = __sync_val_compare_and_swap(reinterpret_cast<u128*>(a), (u128)0, (u128)0);
     c->excl_valid = true;
     c->excl_addr = a;
@@ -201,10 +229,9 @@ OP u32 op_ExclusiveWriteMemory128(Cpu* c, u64 a, V128 v, int) {
     c->excl_valid = false;
     const u128 n = (u128)Lo(v) | ((u128)Hi(v) << 64);
     auto& g = GranuleFor(a);
-    LockGranule(g);
-    const bool ok = g.version == c->excl_version && __sync_bool_compare_and_swap(reinterpret_cast<u128*>(a), c->excl_value, n);
-    if (ok) __atomic_store_n(&g.version, g.version + 1, __ATOMIC_RELEASE);
-    UnlockGranule(g);
+    if (!ClaimGranule(g, c->excl_version)) return 1;
+    const bool ok = __sync_bool_compare_and_swap(reinterpret_cast<u128*>(a), c->excl_value, n);
+    ReleaseGranule(g, c->excl_version, ok);
     return ok ? 0 : 1;
 }
 
@@ -691,6 +718,7 @@ OP V128 op_VectorUnsignedSaturatedNarrow16(V128 a_) { u16x8 a = (u16x8)a_; u8x16
 OP V128 op_VectorUnsignedSaturatedNarrow32(V128 a_) { u32x4 a = (u32x4)a_; u16x8 r{}; for (int i = 0; i < 4; ++i) r[i] = a[i] > 65535 ? 65535 : a[i]; return (V128)r; }
 
 // ---- vectors: table lookup -------------------------------------------------------------------
+#include <immintrin.h>
 struct NoVec {};
 struct VTable { V128 t[4]; int n = 0; };
 OP void TableAdd(VTable& t, V128 v) { t.t[t.n++] = v; }
@@ -698,21 +726,25 @@ OP void TableAdd(VTable&, NoVec) {}
 template <typename A, typename B, typename C, typename D> OP VTable op_VectorTable(A a, B b, C c, D d) {
     VTable t; TableAdd(t, a); TableAdd(t, b); TableAdd(t, c); TableAdd(t, d); return t;
 }
+// (with the byte shuffle: as a loop over the 16 bytes, each one went through memory, a store and a reload of the
+// whole vector per byte, and the game's vector code is full of these lookups: its hottest function is mostly them)
 OP V128 op_VectorTableLookup128(V128 defaults, VTable t, V128 indices) {
-    u8x16 r = (u8x16)defaults, idx = (u8x16)indices;
-    for (int i = 0; i < 16; ++i) {
-        const int j = idx[i];
-        if (j < t.n * 16) r[i] = ((u8x16)t.t[j / 16])[j % 16];
-    }
+    const __m128i idx = (__m128i)indices, low = _mm_and_si128(idx, _mm_set1_epi8(0x0f)), high = _mm_and_si128(idx, _mm_set1_epi8((char)0xf0));
+    __m128i r = (__m128i)defaults;
+    for (int k = 0; k < t.n; ++k)
+        r = _mm_blendv_epi8(r, _mm_shuffle_epi8((__m128i)t.t[k], low), _mm_cmpeq_epi8(high, _mm_set1_epi8((char)(k * 16))));
     return (V128)r;
 }
 OP V128 op_VectorTableLookup64(V128 defaults, VTable t, V128 indices) {
-    u8x16 r = (u8x16)defaults, idx = (u8x16)indices;
-    for (int i = 0; i < 8; ++i) {
-        const int j = idx[i];
-        if (j < t.n * 8) r[i] = ((u8x16)t.t[j / 8])[j % 8];
+    // (the tables are 8 bytes each: two to a vector)
+    const __m128i idx = (__m128i)indices, low = _mm_and_si128(idx, _mm_set1_epi8(0x0f)), high = _mm_and_si128(idx, _mm_set1_epi8((char)0xf0));
+    __m128i found = _mm_setzero_si128();
+    for (int k = 0; k < t.n; k += 2) {
+        const __m128i pair = _mm_unpacklo_epi64((__m128i)t.t[k], k + 1 < t.n ? (__m128i)t.t[k + 1] : _mm_setzero_si128());
+        found = _mm_blendv_epi8(found, _mm_shuffle_epi8(pair, low), _mm_cmpeq_epi8(high, _mm_set1_epi8((char)(k * 8))));
     }
-    return Q(Lo((V128)r), 0);
+    const __m128i valid = _mm_cmpeq_epi8(_mm_min_epu8(idx, _mm_set1_epi8((char)(t.n * 8 - 1))), idx);
+    return Q(Lo((V128)_mm_blendv_epi8((__m128i)defaults, found, valid)), 0);
 }
 
 // ---- vectors: floating point -----------------------------------------------------------------

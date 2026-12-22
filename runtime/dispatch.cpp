@@ -1,3 +1,4 @@
+#include <cstdlib>
 // Guest address -> host function dispatch, native function registry, guest calls and traps.
 
 #include <chrono>
@@ -10,6 +11,7 @@
 
 // Exclusive-monitor granules (ops.h): lock + version per hashed 8-byte granule.
 ExclusiveGranule exclusive_granules[1u << 16];
+bool exclusive_locked = std::getenv("OOT_EXCLUSIVE_LOCK") != nullptr; // (ops.h, ExclusiveStore)
 #include "rt.h"
 
 namespace rt {
