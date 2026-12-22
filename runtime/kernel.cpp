@@ -845,6 +845,12 @@ u32 SvcWaitForAddressImpl(Cpu* c) {
 #endif
         }
      }}
+    // (a wait whose word already differs returns at once without the kernel's lock: the same answer the check under
+    // the lock gives a moment later, and the job threads' hand-offs ask this hundreds of times a frame, all through
+    // that one lock. The decrementing kind changes the word and stays under it.)
+    if (type == 0 && !((s32)__atomic_load_n(U32At(addr), __ATOMIC_SEQ_CST) < (s32)c->x[2])) return ResultInvalidState;
+    if (type == 2 && __atomic_load_n(U32At(addr), __ATOMIC_SEQ_CST) != (u32)c->x[2]) return ResultInvalidState;
+    if (type == 3 && __atomic_load_n(reinterpret_cast<u64*>(addr), __ATOMIC_SEQ_CST) != c->x[2]) return ResultInvalidState;
     std::unique_lock lock{k_lock};
     switch (type) {
     case 0: // WaitIfLessThan

@@ -47,6 +47,7 @@ namespace {
 struct CommandBufferState {
     CommandList* list = nullptr;
     bool recording = false;
+    size_t last_commands = 0; // (how many commands its last recording held)
     u64 control = 0, control_size = 0, control_used = 0;
     u64 command_pool = 0, command_offset = 0, command_size = 0;
     u64 callback = 0, callback_data = 0;
@@ -553,12 +554,16 @@ NATIVE("nvnCommandBufferIsRecording") { Ret(c, HostCommandBuffer(c->x[0])->recor
 NATIVE("nvnCommandBufferBeginRecording") {
     auto* cb = HostCommandBuffer(c->x[0]);
     cb->list = new CommandList{};
+    // (room for as many commands as this buffer's last recording held: growing by doubling moved every command
+    // several times over)
+    if (cb->last_commands >= 8) cb->list->commands.reserve(cb->last_commands + cb->last_commands / 4);
     cb->recording = true;
 }
 NATIVE("nvnCommandBufferEndRecording") {
     auto* cb = HostCommandBuffer(c->x[0]);
     const u64 handle = TakeControl(c, c->x[0], *cb);
     cb->recording = false;
+    cb->last_commands = cb->list->commands.size();
     for (u32 i = 0; i < cb->list->commands.size(); ++i) if ((Op)cb->list->commands[i].op == Op::CallCommands) cb->list->calls.push_back(i);
     for (const auto& command : cb->list->commands) if (((Op)command.op == Op::SetRenderEnableConditional || (Op)command.op == Op::ReportCounter) && command.x[7]) { cb->list->has_flags = true; break; }
     cb->list->indexed = true;
@@ -797,13 +802,13 @@ Step ExecuteFrom(const CommandList& list, size_t& index, size_t end, std::vector
 
 namespace {
 Command& Record(Cpu* c, Op op) {
-    Command command;
+    // (made in place: a Command is 128 bytes with a vector, and making one aside and moving it in was ~1% of the job
+    // threads' CPU time)
+    Command& command = Recording(c->x[0]).commands.emplace_back();
     command.op = (u32)op;
     for (int i = 0; i < 7; ++i) command.x[i] = c->x[i + 1];
     for (int i = 0; i < 8; ++i) std::memcpy(&command.f[i], &c->v[i], 4);
-    auto& commands = Recording(c->x[0]).commands;
-    commands.push_back(std::move(command));
-    return commands.back();
+    return command;
 }
 void Capture(Command& command, u64 pointer, size_t bytes) {
     command.data.resize(bytes);
