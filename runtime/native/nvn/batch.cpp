@@ -133,6 +133,10 @@ std::atomic<bool> gpu_profiling{std::getenv("OOT_GPU_PROFILE")!=nullptr};
 bool GpuProfiling() { return gpu_profiling.load(std::memory_order_relaxed); }
 }
 bool GpuProfilingNow() { return GpuProfiling(); }
+namespace { std::mutex profile_target_lock; struct ProfileTarget { u32 w, h, colors, format; bool depth; u64 draws; }; std::map<u64, ProfileTarget> profile_targets; }
+void NoteProfileTarget(u64 key, u32 w, u32 h, u32 colors, bool depth, u32 format) {
+    std::lock_guard l{profile_target_lock}; auto& t = profile_targets[key]; t = {w, h, colors, format, depth, t.draws + 1};
+}
 namespace {
 
 VkDescriptorPool MakePool() {
@@ -720,7 +724,10 @@ void ReportGpuProfile() {
     {double sum=0;u64 calls=0;for(const auto& [k,v]:gpu_profile.totals){sum+=v.first;calls+=v.second;}
      RT_LOG("GPU profile total: %.3f ms/frame in %llu items over %zu shaders",sum/300e6,(unsigned long long)calls/300,gpu_profile.totals.size());}
     for(size_t i=0;i<std::min<size_t>(45,top.size());++i){const auto [ns,key]=top[i];
-        RT_LOG("GPU profile shader %#llx: %.3f ms/frame, %llu calls",(unsigned long long)key,ns/300e6,(unsigned long long)gpu_profile.totals[key].second);}
+        ProfileTarget t{}; { std::lock_guard l{profile_target_lock}; auto it=profile_targets.find(key); if(it!=profile_targets.end())t=it->second; }
+        RT_LOG("GPU profile shader %#llx: %.3f ms/frame, %llu calls; %llu draws into %ux%u, %u colour targets (format %u)%s",(unsigned long long)key,ns/300e6,(unsigned long long)gpu_profile.totals[key].second,
+               (unsigned long long)t.draws/300,t.w,t.h,t.colors,t.format,t.depth?", depth":"");}
+    { std::lock_guard l{profile_target_lock}; profile_targets.clear(); }
     gpu_profile.totals.clear();
 }
 

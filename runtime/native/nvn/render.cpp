@@ -3068,6 +3068,7 @@ void Draw(const Command& command) {
     pk.predicate=predicate;pk.inverted=inverted;pk.mesh=mesh?(pipeline.fallback?2:1):0;pk.indirect_slot=indirect_slot;pk.stats_pool=stats_pool;pk.sample_query=sample_query;
     pk.checkpoint=vk.checkpoint?((*tls_state).stages[1].shader?(*tls_state).stages[1].shader->address:0)|1:0;
     const u64 profile_key=(*tls_state).stages[1].shader?(*tls_state).stages[1].shader->address:0;
+    if(GpuProfilingNow()&&profile_key)NoteProfileTarget(profile_key,extent.width,extent.height,(*tls_state).color_count,depth!=nullptr,colors[0]?(u32)colors[0]->format:0);
     if(resolve_worker){ // resolved only: the executor commits it in command order (CommitResolvedDraw)
         if(pk.mesh==2){RESOLVE_BAIL();return;} // (its task and mesh programs run as dispatches first: the executor's)
         pk.OwnWrites();pk.set_pipeline=pipeline.push?nullptr:&pipeline;

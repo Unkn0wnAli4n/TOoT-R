@@ -19,6 +19,7 @@ inline thread_local int work_kind = 0;
 void ReportGpuProfile();
 void PollGpuProfileSwitch();
 bool GpuProfilingNow();
+void NoteProfileTarget(u64 profile_key, u32 width, u32 height, u32 colors, bool depth, u32 format); // (OOT_GPU_PROFILE: what a shader draws into)
 // Draws into a dynamic-rendering instance shared by consecutive draws with the same `key`
 // (attachments and render area). A new instance starts (after a full barrier) when the key
 // differs or none is open; `begin` records its start. Any other recorded work, EndPass or Flush
