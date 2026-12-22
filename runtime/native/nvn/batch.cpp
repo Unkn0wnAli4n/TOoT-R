@@ -1084,7 +1084,38 @@ void Flush() {
 }
 
 namespace {
+// The newest batch recorded writing each 64 KB piece of memory (its serial), and whether results for the piece were
+// ever left on the GPU: a question about a range whose writers have all retired, and which has no such results, is
+// answered without the batch lock. The executor holds that lock through a parallel run of draws, about 2 ms of a
+// frame in the Market, and the game's main thread stood behind it there up to three times a frame for buffers with
+// nothing on its way to them. OOT_WRITTEN_FILTER=0: every question takes the lock, as before.
+constexpr u32 WrittenShift = 16;
+constexpr u64 WrittenPieces = 1ull << 22; // (to 256 GB, the game's memory starts at 64 GB; anything above takes the lock)
+std::atomic<u64> gpu_writer[WrittenPieces];
+std::atomic<u8> gpu_ahead[WrittenPieces];
+void MarkGpuWritten(u64 start, u64 end) { // (batch lock held)
+    if (end <= start) return;
+    const u64 serial = submitted_serial + 1; // (the open batch's)
+    for (u64 piece = start >> WrittenShift, last = (end - 1) >> WrittenShift; piece <= last && piece < WrittenPieces; ++piece)
+        if (gpu_writer[piece].load(std::memory_order_relaxed) != serial) gpu_writer[piece].store(serial, std::memory_order_release);
+}
+void MarkGpuAhead(u64 start, u64 end) { // (batch lock held)
+    if (end <= start) return;
+    for (u64 piece = start >> WrittenShift, last = (end - 1) >> WrittenShift; piece <= last && piece < WrittenPieces; ++piece)
+        if (!gpu_ahead[piece].load(std::memory_order_relaxed)) gpu_ahead[piece].store(1, std::memory_order_release);
+}
+bool NothingOnItsWay(u64 address, u64 size) {
+    static const bool on = !std::getenv("OOT_WRITTEN_FILTER") || std::strcmp(std::getenv("OOT_WRITTEN_FILTER"), "0") != 0;
+    if (!on || !size) return false;
+    const u64 last = (address + size - 1) >> WrittenShift;
+    if (last >= WrittenPieces) return false;
+    const u64 retired = retired_serial_atomic.load(std::memory_order_acquire);
+    for (u64 piece = address >> WrittenShift; piece <= last; ++piece)
+        if (gpu_writer[piece].load(std::memory_order_acquire) > retired || gpu_ahead[piece].load(std::memory_order_acquire)) return false;
+    return true;
+}
 void AddRange(std::map<u64, u64>& ranges, u64 start, u64 end) {
+    MarkGpuWritten(start, end);
     auto it = ranges.upper_bound(start);
     if (it != ranges.begin()) {
         auto prev = std::prev(it);
@@ -1198,8 +1229,9 @@ void NotePendingWrite(u64 address, u64 size, bool write_back) {
         if (end < address + size) { end = address + size; ProtectDeviceAhead(address, end, &cpu_pages); }
         if (end - address > AheadSplit()) {
             if (small != ahead_small.map.end()) ahead_small.map.erase(small);
+            MarkGpuAhead(address, end);
             ahead_large.map[address] = end; ahead_large.reach = std::max(ahead_large.reach, end - address);
-        } else { ahead_small.map[address] = end; ahead_small.reach = std::max(ahead_small.reach, end - address); }
+        } else { MarkGpuAhead(address, end); ahead_small.map[address] = end; ahead_small.reach = std::max(ahead_small.reach, end - address); }
         deferred_bytes += size;
         for (auto page = cpu_pages.lower_bound(address & ~(Page - 1)); page != cpu_pages.end() && *page < address + size; ++page) {
             const u64 lo = std::max(*page, address), hi = std::min(*page + Page, address + size); // (pages the CPU reads: back with this batch)
@@ -1234,9 +1266,53 @@ bool PendingWriteRange(u64 address, u64 size, u64* start, u64* end) {
 // the GPU and the CPU reads and clears the sum: read early, it stepped up and down, the white flashes.)
 // OOT_NO_READBACK_WAIT=1: not.
 std::atomic<u64> cpu_wait_ns[3];
+namespace {
+// Ranges a rule of OOT_READBACK_LATE has let the game read late, each once judged under the batch lock: the same
+// read after that returns without the lock. The executor holds it through its longest stretch of a frame, a
+// parallel run of the main pass's draws, about 2 ms in the Market, and a late read that queued for it there waited
+// as long as it had waited for the GPU before, so reading late changed no frame rate. (The game reads its two
+// 0x3980-byte ranges in turn every frame, at fixed addresses.) Their pages are copied back with every batch that
+// writes them from then on (cpu_pages), which is what the recall under the lock would see to.
+// OOT_READBACK_LATE_LOCKED=1: every read takes the lock, as before.
+struct LateKnown { std::atomic<u64> address{0}, size{0}; };
+constexpr u32 LateKnownMax = 32;
+LateKnown late_known[LateKnownMax];
+std::atomic<u32> late_known_count{0};
+std::mutex late_known_mutex;
+bool IsLateKnown(u64 address, u64 size) {
+    const u32 n = late_known_count.load(std::memory_order_acquire);
+    for (u32 i = 0; i < n; ++i)
+        if (late_known[i].address.load(std::memory_order_relaxed) == address && late_known[i].size.load(std::memory_order_relaxed) == size) return true;
+    return false;
+}
+void AddLateKnown(u64 address, u64 size) { // (batch lock held)
+    static const bool locked = std::getenv("OOT_READBACK_LATE_LOCKED") != nullptr;
+    if (locked) return;
+    std::lock_guard lock{late_known_mutex};
+    const u32 n = late_known_count.load(std::memory_order_relaxed);
+    if (n >= LateKnownMax || IsLateKnown(address, size)) return;
+    for (u64 page = address & ~(Page - 1); page < address + size; page += Page) cpu_pages.insert(page);
+    late_known[n].address.store(address, std::memory_order_relaxed); late_known[n].size.store(size, std::memory_order_relaxed);
+    late_known_count.store(n + 1, std::memory_order_release);
+}
+}
+bool PoolsMirrored(); // (memory.cpp)
+// The game announcing it is about to read [address, address + size) (nvn's InvalidateMappedRange). It announces whole
+// buffers of megabytes every frame and reads little of them: taken at its word, every page of them became one the
+// CPU reads, 12.7 MiB copied back from the GPU a frame in the Market, and the announcement stood behind the batch
+// lock each time (2.2 ms of the main thread's frame). Pages with results on the GPU or on their way are protected,
+// and a read of one waits for what it needs (track::HandleFault), so an announcement of 64 KB or more is left to
+// those reads: 2.9 MiB a frame come back then. With the two late ranges below, at 4K on an RTX 4070: the Market
+// 72.6 to 79.2 fps, the castle's approach 71.3 to 78.4, Hyrule Field 82.1 to 85.7. OOT_INVALIDATE_LAZY=<hex bytes>: another size; =0: every announcement waits, as before.
+void AnnounceRead(u64 address, u64 size) {
+    static const u64 lazy = std::getenv("OOT_INVALIDATE_LAZY") ? std::strtoull(std::getenv("OOT_INVALIDATE_LAZY"), nullptr, 16) : 0x10000;
+    if (lazy && size >= lazy && PoolsMirrored() && DeferWriteBack()) return;
+    WaitForWrites(address, size);
+}
 void WaitForWrites(u64 address, u64 size) {
     static const bool off = std::getenv("OOT_NO_READBACK_WAIT") != nullptr;
     if (off || !size) return;
+    if (IsLateKnown(address, size) || NothingOnItsWay(address, size)) return;
     struct Timed { std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
         ~Timed() { cpu_wait_ns[1] += (u64)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(); } } timed;
     static const bool trace = std::getenv("OOT_INVALIDATE_TRACE") != nullptr;
@@ -1253,12 +1329,12 @@ void WaitForWrites(u64 address, u64 size) {
         // work that fills the range: on the console it could not count on that work being done either); <hex size>,
         // every range of exactly that many bytes. In Kokiri Forest the game's main thread stood 5.6 of its 18.3 ms a
         // frame in these waits, most of it for two ranges of 0x3980 bytes. Not every range: the exposure meter read
-        // late is white flashes. Off unless set (the wait went from 4.7 to 1.2 ms with `3980`, but the frame rate did not
-        // move on an RTX 4070: the executor is the limit there); meant for the Steam Deck, where Longshot measured +25%.
+        // late is white flashes. `3980` alone changed no frame rate on an RTX 4070 while every large announcement still
+        // queued for the batch lock (AnnounceRead); with those left to the reads it is part of +9% in the Market.
         struct Rules { bool newest = false; std::vector<u64> sizes; };
         static const Rules rules = [] { Rules r; const char* e = std::getenv("OOT_READBACK_LATE");
             // (on by default where the GPU shares the system's memory - the Steam Deck: Longshot measured +20% there; =0: off)
-            if (!e) e = Vk().properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? "newest" : ""; if (!std::strcmp(e, "0")) e = "";
+            if (!e) e = Vk().properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? "newest" : "3980"; // (elsewhere the two ranges the game reads every frame) if (!std::strcmp(e, "0")) e = "";
             for (const char* p = e; p && *p;) { if (!std::strncmp(p, "newest", 6)) r.newest = true; else if (const u64 n = std::strtoull(p, nullptr, 16)) r.sizes.push_back(n);
                 p = std::strchr(p, ','); if (p) ++p; }
             return r; }();
@@ -1270,7 +1346,7 @@ void WaitForWrites(u64 address, u64 size) {
                                 (!in_flight.empty() && (Overlaps(in_flight.back().writes, address, size) || Overlaps(in_flight.back().reports, address, size)));
             late = newest && !older;
         }
-        if (late) { NoteLateReadRange(address, size); static std::atomic<u64> n{0}; if (n++ < 6) RT_LOG("readback %#llx+%#llx is read late (OOT_READBACK_LATE)", (unsigned long long)address, (unsigned long long)size); return; }
+        if (late) { NoteLateReadRange(address, size); AddLateKnown(address, size); static std::atomic<u64> n{0}; if (n++ < 6) RT_LOG("readback %#llx+%#llx is read late (OOT_READBACK_LATE)", (unsigned long long)address, (unsigned long long)size); return; }
     }
     static const bool trace_waits = std::getenv("OOT_READBACK_TRACE") != nullptr;
     const auto show = [&](const char* what, const std::map<u64, u64>& ranges) {
@@ -1296,6 +1372,7 @@ void WaitForWrites(u64 address, u64 size) {
 bool HasPendingWrite(u64 address, u64 size) {
     if (resolve_worker) {
         if (resolve_checked) resolve_checked->push_back({address, size});
+        if (NothingOnItsWay(address, size)) return false;
         // (GPU results the CPU has not read yet would be recalled here, which records: the executor's to do)
         if (!AheadEmpty() && size) {
             const u64 first = address & ~(Page - 1), last = (address + size + Page - 1) & ~(Page - 1);
@@ -1310,6 +1387,7 @@ bool HasPendingWrite(u64 address, u64 size) {
         for (const auto& f : in_flight) if (Overlaps(f.writes, address, size)) return true;
         return false;
     }
+    if (NothingOnItsWay(address, size)) return false;
     std::lock_guard lock{BatchMutex()};
     RecallDeviceAhead(address, size); // (the runtime reads it: its results come back with the open batch)
     if (Overlaps(batch.pending_writes, address, size)) return true;
@@ -1365,7 +1443,7 @@ void NotePendingReport(u64 address) {
     std::lock_guard lock{BatchMutex()};
     // (reports follow each other in memory: the run they form is one range, not a map entry each)
     auto& reports = batch.pending_reports;
-    if (!reports.empty()) { auto last = std::prev(reports.end()); if (last->second == address) { last->second = address + 16; return; }
+    if (!reports.empty()) { auto last = std::prev(reports.end()); if (last->second == address) { MarkGpuWritten(address, address + 16); last->second = address + 16; return; }
         if (last->first <= address && address + 16 <= last->second) return; }
     AddRange(reports, address, address + 16);
 }

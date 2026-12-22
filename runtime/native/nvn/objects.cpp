@@ -61,7 +61,7 @@ NATIVE("nvnBufferInvalidateMappedRange") { // (buffer, offset, size): the CPU is
     std::memcpy(&pool, b + 0x10, 8);
     std::memcpy(&offset, b + 0x18, 8);
     const u64 at = c->x[1], size = c->x[2];
-    nvn::WaitForWrites(PoolOf(pool)->address + offset + at, size);
+    nvn::AnnounceRead(PoolOf(pool)->address + offset + at, size);
 }
 NATIVE("nvnBufferGetDebugID") { Ret(c, c->x[0] & 0xffffffff); }
 

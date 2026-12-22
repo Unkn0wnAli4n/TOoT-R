@@ -531,8 +531,14 @@ bool HandleFault(u64 address, u64 host_pc) {
             Dl_info info{}; dladdr(reinterpret_cast<void*>(host_pc), &info);
             RT_LOG("CPU reads GPU results at %#llx (pages %#llx-%#llx, host pc +%#llx, thread %s): copying them back",
                    (unsigned long long)address, (unsigned long long)start, (unsigned long long)end, (unsigned long long)(host_pc - (u64)info.dli_fbase), name); }
-        nvn::WaitForWrites(page, PageSize);     // (copies that page back; it is settled on the way)
-        nvn::SettleDeviceAhead(page, page + PageSize); // (in case another thread recalled it meanwhile)
+        // The pages around it in the same run come back with it (OOT_FAULT_RECALL=<pages>, a power of two; 16): the
+        // game copies these results out with memcpy, page after page, and each page on its own was a submission and a
+        // wait of 3.5 ms, some hundred of them in a second when the view moved.
+        static const u64 block = [] { const char* e = std::getenv("OOT_FAULT_RECALL"); u64 n = e ? std::strtoull(e, nullptr, 10) : 16;
+            if (!n || (n & (n - 1))) n = 16; return n * PageSize; }();
+        const u64 from = std::max(page & ~(block - 1), start), to = std::min((page & ~(block - 1)) + block, end);
+        nvn::WaitForWrites(from, to - from);    // (copies those pages back; they are settled on the way)
+        nvn::SettleDeviceAhead(from, to);       // (in case another thread recalled them meanwhile)
         return true;
     }
     if (u64* back = BackSerial(page); back && __atomic_load_n(back, __ATOMIC_ACQUIRE)) {
@@ -1843,6 +1849,6 @@ NATIVE("nvnMemoryPoolGetSize") { Ret(c, HostPool(c->x[0])->size); }
 NATIVE("nvnMemoryPoolGetFlags") { Ret(c, HostPool(c->x[0])->flags); }
 NATIVE("nvnMemoryPoolFlushMappedRange") {}      // host-coherent import
 NATIVE("nvnMemoryPoolInvalidateMappedRange") { // (pool, offset, size)
-    if (Pool* p = HostPool(c->x[0])) nvn::WaitForWrites(p->address + c->x[1], c->x[2]);
+    if (Pool* p = HostPool(c->x[0])) nvn::AnnounceRead(p->address + c->x[1], c->x[2]);
 }
 NATIVE("nvnMemoryPoolSetDebugLabel") {}

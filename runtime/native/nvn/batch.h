@@ -161,6 +161,7 @@ bool HasPendingWriteAny(const std::vector<std::pair<u64, u64>>& ranges); // (man
 bool PendingWriteRange(u64 address, u64 size, u64* start, u64* end); // the pending range hit (diagnostics)
 // An invalidate: GPU work writing [address, address + size), and its write-back, completes first.
 void WaitForWrites(u64 address, u64 size);
+void AnnounceRead(u64 address, u64 size); // (the game is about to read the range: nvn's InvalidateMappedRange)
 // Counter reports (occlusion results) pending in the open batch, tracked separately: a predicate
 // waiting only on those can be treated as "visible" instead of stalling for the result.
 void NotePendingReport(u64 address);
