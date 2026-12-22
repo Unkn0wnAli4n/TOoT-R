@@ -858,9 +858,16 @@ NVN_COMMAND(WaitEvent)
 // Both now happen in the game's own order, while it records: a report of such a counter clears its word at once,
 // and a condition on such a word is decided at once and travels with the command. OOT_FLAGS_LATE=1: as before.
 namespace {
-std::mutex flag_words_mutex;
-std::unordered_set<u64> flag_words; // addresses reports of other counters than samples were made to, or where a condition met the game's request (1 against 0)
-std::unordered_set<u64> sample_words; // addresses samples reports were made to: never flags
+// (in 256 parts by address, each under its own lock: the game records its occlusion reports and conditions on all
+// its job threads at once, hundreds a frame, and under one lock they queued behind each other: 3.4% of their CPU time
+// in the Market was this lock, most of it waiting)
+struct FlagWords {
+    std::mutex mutex;
+    std::unordered_set<u64> flags;   // addresses reports of other counters than samples were made to, or where a condition met the game's request (1 against 0)
+    std::unordered_set<u64> samples; // addresses samples reports were made to: never flags
+};
+FlagWords flag_parts[256];
+FlagWords& FlagPart(u64 address) { return flag_parts[((address >> 3) ^ (address >> 11)) & 255]; }
 bool FlagsAtRecord() { static const bool on = std::getenv("OOT_FLAGS_LATE") == nullptr && std::getenv("OOT_FLAG_REPORTS_LATE") == nullptr && std::getenv("OOT_DYNAMIC_RESOLUTION") == nullptr; return on; }
 }
 NATIVE("nvnCommandBufferReportCounter") {
@@ -868,7 +875,7 @@ NATIVE("nvnCommandBufferReportCounter") {
     if (!FlagsAtRecord()) return;
     const u64 counter = command.x[0], address = command.x[1];
     { static std::atomic<u64> n{0}; if (++n % 50000 == 0 && std::getenv("OOT_FLAG_TRACE")) RT_LOG("flags: report %llu: counter %llu @%#llx", (unsigned long long)n.load(), (unsigned long long)counter, (unsigned long long)address); }
-    { std::lock_guard lock{flag_words_mutex}; if (counter == 1) { flag_words.erase(address); sample_words.insert(address); } else { flag_words.insert(address); sample_words.erase(address); } }
+    { FlagWords& part = FlagPart(address); std::lock_guard lock{part.mutex}; if (counter == 1) { part.flags.erase(address); part.samples.insert(address); } else { part.flags.insert(address); part.samples.erase(address); } }
     if (counter == 1) {
         // A samples report's slot reads "visible" from the moment the game records it. The slots are a ring, a new one
         // for every object every frame, and the game's lists run on several queues: a condition on a slot was at times
@@ -913,14 +920,15 @@ NATIVE("nvnCommandBufferSetRenderEnableConditional") {
     Command& command = Record(c, Op::SetRenderEnableConditional);
     if (!FlagsAtRecord()) return;
     const u64 address = command.x[1];
-    { static std::atomic<u64> all{0}; if (++all % 20000 == 0 && std::getenv("OOT_FLAG_TRACE")) { std::lock_guard lock{flag_words_mutex}; RT_LOG("flags: %llu conditions recorded, %zu flag words known, this one %#llx mode %llu", (unsigned long long)all.load(), flag_words.size(), (unsigned long long)address, (unsigned long long)command.x[0]); } }
+    { static std::atomic<u64> all{0}; if (++all % 20000 == 0 && std::getenv("OOT_FLAG_TRACE")) { size_t known = 0; for (auto& part : flag_parts) { std::lock_guard lock{part.mutex}; known += part.flags.size(); } RT_LOG("flags: %llu conditions recorded, %zu flag words known, this one %#llx mode %llu", (unsigned long long)all.load(), known, (unsigned long long)address, (unsigned long long)command.x[0]); } }
     const auto* words = static_cast<const u64*>(ResolveAddress(address, 24));
     if (!words) return;
     const u64 x = words[0], y = words[2];
     {   // (a flag word: one a report of another counter resets, or - as Longshot tells them, nvn_native.c - one where the
         // game's request stands, 1 against 0, that no samples report was made to. The game gates clears with them too.)
-        std::lock_guard lock{flag_words_mutex};
-        if (!flag_words.count(address)) { if (x == 1 && y == 0 && !sample_words.count(address)) flag_words.insert(address); else return; }
+        FlagWords& part = FlagPart(address);
+        std::lock_guard lock{part.mutex};
+        if (!part.flags.count(address)) { if (x == 1 && y == 0 && !part.samples.count(address)) part.flags.insert(address); else return; }
     }
     command.x[7] = ((x == y) == (command.x[0] == 0)) ? 1 : 2; // (decided: 1 drawn, 2 skipped)
     { static std::atomic<u64> n{0}, hits{0}; if (command.x[7]) ++hits; if (++n % 20000 == 0 && std::getenv("OOT_FLAG_TRACE")) RT_LOG("flags: %llu of %llu conditions on flag words decided at record", (unsigned long long)hits.load(), (unsigned long long)n.load()); }

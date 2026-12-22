@@ -1207,6 +1207,31 @@ void rt_svc(Cpu* c, u32 imm) {
         CoreYield() { svc_core = held_core; LeaveCore(); }
         ~CoreYield() { svc_core = -1; if (held) EnterCore(); }
     } core_yield;
+    // OOT_SVC_TIME=<thread name prefix> (diagnostic): the wall time those threads spend in each system call, by the
+    // call's number and its caller, the six longest every 5 s (what a thread that mostly waits is waiting in).
+    static const char* svc_time = std::getenv("OOT_SVC_TIME");
+    struct SvcTimed {
+        bool on; u32 imm; u64 lr; std::chrono::steady_clock::time_point t0;
+        SvcTimed(bool o, u32 i, u64 l) : on(o), imm(i), lr(l) { if (on) t0 = std::chrono::steady_clock::now(); }
+        ~SvcTimed() {
+            if (!on) return;
+            const auto now = std::chrono::steady_clock::now();
+            static std::mutex m; static std::map<std::pair<u32, u64>, std::pair<double, u64>> total; static auto at = now;
+            std::lock_guard l{m};
+            auto& e = total[{imm, lr}]; e.first += std::chrono::duration<double, std::milli>(now - t0).count(); ++e.second;
+            if (now - at > std::chrono::seconds(5)) {
+                std::vector<std::pair<double, std::pair<u32, u64>>> top; for (auto& [k, v] : total) top.push_back({v.first, k});
+                std::sort(top.rbegin(), top.rend());
+                for (size_t i = 0; i < top.size() && i < 6; ++i) RT_LOG("svc time: %#x from %s: %.0f ms in 5 s, %llu calls", top[i].second.first,
+                    DescribeAddress(top[i].second.second).c_str(), top[i].first, (unsigned long long)total[top[i].second].second);
+                total.clear(); at = now;
+            }
+        }
+    } svc_timed{svc_time && current_thread && [] { static thread_local int mine = -1; if (mine < 0) { char n[32] = {};
+#ifdef __linux__
+            pthread_getname_np(pthread_self(), n, sizeof n);
+#endif
+            mine = std::strncmp(n, svc_time, std::strlen(svc_time)) == 0; } return mine == 1; }(), imm, c->x[30]};
     static const bool trace = std::getenv("OOT_TRACE_SVC") != nullptr;
     if (trace)
         std::fprintf(stderr, "[svc] %#x(%#llx, %#llx, %#llx, %#llx) from %s\n", imm, (unsigned long long)c->x[0],
