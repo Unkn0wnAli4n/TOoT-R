@@ -14,6 +14,7 @@
 #include <set>
 #include <pthread.h>
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <atomic>
 #include <chrono>
@@ -65,7 +66,7 @@ struct KEvent : KObject {
 
 struct Waiter {
     std::condition_variable cv;
-    bool woken = false;
+    std::atomic<bool> woken{false}; // (written under the kernel's lock; Block's spin reads it without)
     // (hang report) who waits, from where, since when
     KThread* thread = nullptr; u64 lr = 0; std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now();
     s32 count = -1; u32 handles[4]{};
@@ -114,6 +115,23 @@ bool Block(std::unique_lock<std::mutex>& lock, Waiter& w, Clock::time_point dead
             }
         }
         return true;
+    }
+    // Most of the game's waits are its job threads' hand-offs and end within a fraction of a millisecond. Sleeping
+    // through one costs a futex call on each side and ~50 us before the woken thread runs again, and the main thread
+    // makes ~17 such waits a frame in a busy place. So a wait first watches for its wake-up for a short while without
+    // the kernel's lock, and sleeps only if none came. OOT_WAIT_SPIN_US (0: sleep at once).
+    static const long spin_us = [] {
+        const char* e = std::getenv("OOT_WAIT_SPIN_US");
+        return e ? std::atol(e) : 0L;
+    }();
+    if (spin_us > 0 && !w.woken.load(std::memory_order_relaxed)) {
+        lock.unlock();
+        const auto until = std::min(deadline, Clock::now() + std::chrono::microseconds(spin_us));
+        for (;;) {
+            for (int i = 0; i < 24 && !w.woken.load(std::memory_order_acquire); ++i) __builtin_ia32_pause();
+            if (w.woken.load(std::memory_order_acquire) || Clock::now() >= until) break;
+        }
+        lock.lock();
     }
     while (!w.woken) {
         if (deadline == Clock::time_point::max()) {
@@ -203,8 +221,9 @@ struct ArbiterOp { double t; u64 thread, addr, lr; u32 op, type; s64 value, coun
 std::unordered_map<u64, std::deque<ArbiterOp>> arbiter_history; // last operations per address; k_lock held
 double ArbNow() { static const auto t0 = Clock::now(); return std::chrono::duration<double>(Clock::now() - t0).count(); }
 bool ArbProfile() { static const bool on = std::getenv("OOT_ARB_PROFILE") != nullptr; return on; } // (once: it was read on every wait)
+bool ArbTrace() { static const bool on = std::getenv("OOT_ARB_TRACE") != nullptr; return on; }
 void NoteArbiterOp(u32 op, u32 type, u64 addr, s64 value, s64 count, u32 before, s32 result, u64 lr) {
-    static const bool on = std::getenv("OOT_ARB_TRACE") != nullptr; if (!on) return;
+    if (!ArbTrace()) return;
     auto& h = arbiter_history[addr];
     h.push_back({ArbNow(), current_thread ? current_thread->id : 0, addr, lr, op, type, value, count, before, __atomic_load_n(reinterpret_cast<u32*>(addr), __ATOMIC_SEQ_CST), result});
     if (h.size() > 24) h.pop_front();
@@ -933,34 +952,37 @@ u32 SvcSignalToAddressImpl(Cpu* c) {
     return ResultSuccess;
 }
 
+// (The history these keep is OOT_ARB_TRACE's. Its notes took the kernel's lock whether it was on or not: two more
+// acquisitions around every wait, signal, lock and unlock, the calls the game's job threads make most, on the one
+// lock they all share.)
 u32 SvcArbitrateLock(Cpu* c) {
     const u64 addr = c->x[1], lr = c->x[30];
     const u32 before = __atomic_load_n(reinterpret_cast<u32*>(addr), __ATOMIC_SEQ_CST);
-    { std::lock_guard lock{k_lock}; NoteArbiterOp(2, 0, addr, (s64)c->x[0], (s64)c->x[2], before, -1, lr); }
+    if (ArbTrace()) { std::lock_guard lock{k_lock}; NoteArbiterOp(2, 0, addr, (s64)c->x[0], (s64)c->x[2], before, -1, lr); }
     const u32 r = SvcArbitrateLockImpl(c);
-    { std::lock_guard lock{k_lock}; NoteArbiterOp(2, 1, addr, (s64)c->x[0], (s64)c->x[2], before, (s32)r, lr); }
+    if (ArbTrace()) { std::lock_guard lock{k_lock}; NoteArbiterOp(2, 1, addr, (s64)c->x[0], (s64)c->x[2], before, (s32)r, lr); }
     return r;
 }
 u32 SvcArbitrateUnlock(Cpu* c) {
     const u64 addr = c->x[0], lr = c->x[30];
     const u32 before = __atomic_load_n(reinterpret_cast<u32*>(addr), __ATOMIC_SEQ_CST);
     const u32 r = SvcArbitrateUnlockImpl(c);
-    { std::lock_guard lock{k_lock}; NoteArbiterOp(3, 0, addr, 0, 0, before, (s32)r, lr); }
+    if (ArbTrace()) { std::lock_guard lock{k_lock}; NoteArbiterOp(3, 0, addr, 0, 0, before, (s32)r, lr); }
     return r;
 }
 u32 SvcWaitForAddress(Cpu* c) {
     const u64 addr = c->x[0], lr = c->x[30]; const u32 type = (u32)c->x[1]; const s64 value = (s64)c->x[2];
     const u32 before = __atomic_load_n(reinterpret_cast<u32*>(addr), __ATOMIC_SEQ_CST);
-    { std::lock_guard lock{k_lock}; NoteArbiterOp(0, type, addr, value, -1, before, -1, lr); }
+    if (ArbTrace()) { std::lock_guard lock{k_lock}; NoteArbiterOp(0, type, addr, value, -1, before, -1, lr); }
     const u32 r = SvcWaitForAddressImpl(c);
-    { std::lock_guard lock{k_lock}; NoteArbiterOp(0, type, addr, value, -2, before, (s32)r, lr); }
+    if (ArbTrace()) { std::lock_guard lock{k_lock}; NoteArbiterOp(0, type, addr, value, -2, before, (s32)r, lr); }
     return r;
 }
 u32 SvcSignalToAddress(Cpu* c) {
     const u64 addr = c->x[0], lr = c->x[30]; const u32 type = (u32)c->x[1];
     const u32 before = __atomic_load_n(reinterpret_cast<u32*>(addr), __ATOMIC_SEQ_CST);
     const u32 r = SvcSignalToAddressImpl(c);
-    { std::lock_guard lock{k_lock}; NoteArbiterOp(1, type, addr, (s64)(s32)c->x[2], (s64)(s32)c->x[3], before, (s32)r, lr); }
+    if (ArbTrace()) { std::lock_guard lock{k_lock}; NoteArbiterOp(1, type, addr, (s64)(s32)c->x[2], (s64)(s32)c->x[3], before, (s32)r, lr); }
     return r;
 }
 
@@ -986,7 +1008,10 @@ u32 SvcGetInfo(Cpu* c) {
     const u32 type = (u32)c->x[1];
     const u64 sub = c->x[3];
     u64 v = 0;
-    std::lock_guard lock{k_lock};
+    // (the kernel's lock only for the answers that read what it guards: the others are constants or a clock, and the
+    // SDK asks for one of them from the job threads all the time)
+    std::unique_lock lock{k_lock, std::defer_lock};
+    if (type == 7 || type == 20 || type == 22) lock.lock();
     switch (type) {
     case 0: v = 0xff; break;                            // core mask
     case 1: v = 0xfffffffffffffff0ULL; break;            // priority mask
@@ -1217,19 +1242,36 @@ void rt_svc(Cpu* c, u32 imm) {
     // call's number and its caller, the six longest every 5 s (what a thread that mostly waits is waiting in).
     static const char* svc_time = std::getenv("OOT_SVC_TIME");
     struct SvcTimed {
-        bool on; u32 imm; u64 lr; std::chrono::steady_clock::time_point t0;
-        SvcTimed(bool o, u32 i, u64 l) : on(o), imm(i), lr(l) { if (on) t0 = std::chrono::steady_clock::now(); }
+        bool on; std::array<u64, 9> key{}; std::chrono::steady_clock::time_point t0;
+        SvcTimed(bool o, u32 i, Cpu* c) : on(o) {
+            if (!on) return;
+            key[0] = i; key[1] = c->x[30];
+            // (the guest's callers: the frame-record chain from x29)
+            u64 fp = c->x[29];
+            for (int d = 2; d < 9 && fp && fp % 8 == 0 && fp >= 0x1000 && fp < (1ull << 47); ++d) {
+                u64 next = 0, ret = 0;
+                std::memcpy(&next, reinterpret_cast<void*>(fp), 8); std::memcpy(&ret, reinterpret_cast<void*>(fp + 8), 8);
+                if (!ret) break;
+                key[d] = ret;
+                if (next <= fp) break;
+                fp = next;
+            }
+            t0 = std::chrono::steady_clock::now();
+        }
         ~SvcTimed() {
             if (!on) return;
             const auto now = std::chrono::steady_clock::now();
-            static std::mutex m; static std::map<std::pair<u32, u64>, std::pair<double, u64>> total; static auto at = now;
+            static std::mutex m; static std::map<std::array<u64, 9>, std::pair<double, u64>> total; static auto at = now;
             std::lock_guard l{m};
-            auto& e = total[{imm, lr}]; e.first += std::chrono::duration<double, std::milli>(now - t0).count(); ++e.second;
+            auto& e = total[key]; e.first += std::chrono::duration<double, std::milli>(now - t0).count(); ++e.second;
             if (now - at > std::chrono::seconds(5)) {
-                std::vector<std::pair<double, std::pair<u32, u64>>> top; for (auto& [k, v] : total) top.push_back({v.first, k});
+                std::vector<std::pair<double, std::array<u64, 9>>> top; for (auto& [k, v] : total) top.push_back({v.first, k});
                 std::sort(top.rbegin(), top.rend());
-                for (size_t i = 0; i < top.size() && i < 6; ++i) RT_LOG("svc time: %#x from %s: %.0f ms in 5 s, %llu calls", top[i].second.first,
-                    DescribeAddress(top[i].second.second).c_str(), top[i].first, (unsigned long long)total[top[i].second].second);
+                for (size_t i = 0; i < top.size() && i < 14; ++i) {
+                    std::string chain; char b[40];
+                    for (int d = 1; d < 9 && top[i].second[d]; ++d) { std::snprintf(b, sizeof b, " %#llx", (unsigned long long)top[i].second[d]); chain += b; }
+                    RT_LOG("svc time: %#llx: %.0f ms in 5 s, %llu calls, from%s", (unsigned long long)top[i].second[0], top[i].first, (unsigned long long)total[top[i].second].second, chain.c_str());
+                }
                 total.clear(); at = now;
             }
         }
@@ -1237,7 +1279,7 @@ void rt_svc(Cpu* c, u32 imm) {
 #ifdef __linux__
             pthread_getname_np(pthread_self(), n, sizeof n);
 #endif
-            mine = std::strncmp(n, svc_time, std::strlen(svc_time)) == 0; } return mine == 1; }(), imm, c->x[30]};
+            mine = std::strncmp(n, svc_time, std::strlen(svc_time)) == 0; } return mine == 1; }(), imm, c};
     static const bool trace = std::getenv("OOT_TRACE_SVC") != nullptr;
     if (trace)
         std::fprintf(stderr, "[svc] %#x(%#llx, %#llx, %#llx, %#llx) from %s\n", imm, (unsigned long long)c->x[0],
