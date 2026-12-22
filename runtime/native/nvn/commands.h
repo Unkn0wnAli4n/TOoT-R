@@ -1,5 +1,6 @@
 // Recorded NVN command lists and their execution on Vulkan.
 #pragma once
+#include <type_traits>
 #include <atomic>
 #include <chrono>
 
@@ -56,6 +57,7 @@ struct CommandList {
 // A texture copy/clear target: view plus NVNcopyRegion {x, y, z, width, height, depth}.
 struct TextureCopy { TextureView view; s32 region[6]; };
 struct RenderTargets { u64 colors[8]{}; TextureView color_views[8]{}; u64 depth{}; TextureView depth_view; };
+static_assert(std::has_unique_object_representations_v<RenderTargets>, "RenderTargets is compared byte for byte: no padding");
 bool ExecuteRenderCommand(const Command& command);
 // False once a command since the last full draw may change what a draw resolves (render.cpp).
 bool CurrentFrameSkipped(); // frame skip: this frame is neither rendered nor shown
