@@ -542,7 +542,9 @@ void EnsureUploaded(Texture& t) {
                 else t.checked_sequence = now;
             }
         }
-        t.used_frame = CurrentFrameNumber();
+        // (written once a frame, not by every draw of every thread: the textures are shared, and a word eight threads
+        // keep writing is a cache line they keep taking from each other)
+        if (const u64 frame = CurrentFrameNumber(); t.used_frame != frame) t.used_frame = frame;
         return;
     }
     EnsureImage(t);

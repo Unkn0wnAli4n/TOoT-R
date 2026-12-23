@@ -318,7 +318,29 @@ VkImageAspectFlags AspectOf(const Texture& t) {
 
 // (threads resolving draws at once, batch.h: their view lookups and additions, and an image changing hands between
 // two texture objects over the same memory, StealLiveImage)
-std::shared_mutex worker_views;
+// A lock for readers that take it thousands of times a frame each and writers that hardly ever come (the threads
+// resolving draws looking up a texture's views: 10,000 lookups a frame in the Market, a few new views). A reader
+// marks a counter of its own, on a cache line of its own, and looks whether a writer is about; a writer says so and
+// waits for every counter to be zero. A reader-writer mutex has every reader write the one word they all share,
+// twice a lookup, and eight threads passed that cache line around.
+class ReaderGate {
+    struct alignas(64) Slot { std::atomic<u32> reading{0}; };
+    static constexpr u32 Slots = 32;
+    Slot slots[Slots];
+    alignas(64) std::atomic<u32> writing{0};
+    alignas(64) std::mutex writer;
+    std::atomic<u32> next{0};
+    Slot& Mine() { thread_local u32 index = ~0u; if (index == ~0u) index = next.fetch_add(1) % Slots; return slots[index]; }
+public:
+    void lock_shared() { Slot& mine = Mine();
+        for (;;) { mine.reading.fetch_add(1); if (!writing.load()) return;
+            mine.reading.fetch_sub(1); std::lock_guard wait{writer}; } }
+    void unlock_shared() { Mine().reading.fetch_sub(1); }
+    void lock() { writer.lock(); writing.store(1);
+        for (auto& slot : slots) while (slot.reading.load()) std::this_thread::yield(); }
+    void unlock() { writing.store(0); writer.unlock(); }
+};
+ReaderGate worker_views;
 namespace {
 VkImageView MakeView(Texture& t, TextureView view, bool attachment) {
     if (!resolve_worker) EnsureImage(t);
@@ -336,9 +358,9 @@ VkImageView MakeView(Texture& t, TextureView view, bool attachment) {
     }
     // (threads resolving draws at once share the textures: they look up, and add, under a lock of their own; the
     // executor alone, as before, needs none)
-    std::unique_lock<std::shared_mutex> adding{worker_views, std::defer_lock};
+    std::unique_lock<ReaderGate> adding{worker_views, std::defer_lock};
     if (resolve_worker) {
-        { std::shared_lock looking{worker_views};
+        { std::shared_lock<ReaderGate> looking{worker_views};
           for (const auto& [key, cached] : t.views) if (!std::memcmp(&key, &view, sizeof view)) return cached; }
         adding.lock();
         if (!t.image) { RESOLVE_BAIL(); return VK_NULL_HANDLE; } // (another thread's draw took the image meanwhile: the executor sorts it out)
@@ -1258,7 +1280,7 @@ bool StealLiveImage(Texture& t) {
     if (it == holders.end()) return false;
     Texture& h = *it->second;
     if (&h == &t || !h.image || (h.skip && t.full_wanted) || h.depth_stencil_mode != t.depth_stencil_mode || std::memcmp(h.swizzle, t.swizzle, sizeof t.swizzle)) return false;
-    std::unique_lock<std::shared_mutex> moving{worker_views, std::defer_lock};
+    std::unique_lock<ReaderGate> moving{worker_views, std::defer_lock};
     if (resolve_worker) moving.lock();
     t.image = h.image; t.memory = h.memory; t.block = h.block; t.memory_offset = h.memory_offset; t.allocation_size = h.allocation_size;
     t.view = h.view; t.views = std::move(h.views);

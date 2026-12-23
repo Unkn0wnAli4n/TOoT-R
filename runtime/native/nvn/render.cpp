@@ -86,6 +86,14 @@ struct State {
 // The state the commands of this thread apply to: the executor's, or a copy a helper thread resolves one command
 // list's draws from (ExecuteSegmentsParallel).
 thread_local State* tls_state=&main_state;
+// Two 64-bit sums of a run of words: a name for a piece of state that is taken for the state itself.
+struct StateSum{
+    u64 a=0x9E3779B97F4A7C15ull,b=0xC2B2AE3D27D4EB4Full;
+    void word(u64 w){a=(a^w)*0xff51afd7ed558ccdull;a^=a>>32;b=(b+w)*0xc4ceb9fe1a85ec53ull;b^=b>>29;}
+    void bytes(const void* p,size_t n){const u8* c=static_cast<const u8*>(p);size_t i=0;for(;i+8<=n;i+=8){u64 w;std::memcpy(&w,c+i,8);word(w);}
+        if(i<n){u64 w=0;std::memcpy(&w,c+i,n-i);word(w);}}
+};
+std::atomic<u64> resolve_ticks[2]; // (OOT_PARALLEL_TIMES: processor time the threads resolving draws spent in their lists, and the lists)
 // GPU sample counters and predicates (occlusion.comp). Reports accumulate copied query results
 // into a running total on the GPU and write it to guest memory; a conditional draw whose operands
 // are still being produced gets its predicate computed on the GPU and runs under
@@ -470,7 +478,18 @@ const PointerRegion* PointerTable(const StageState& stage) {
     if (!any) return result;
     const u64 generation = PoolGeneration();
     bool have = false, fresh = false, stale = false;
-    { std::shared_lock lock{mutex};
+    if (resolve_worker) {
+        // The threads resolving draws ahead only read the tables, and nothing writes them meanwhile (the executor does,
+        // between the groups it has them resolve): they read without the lock. Taken shared by every such draw of
+        // eight threads it was most of what a draw's bank 0 cost (OOT_POINTER_TABLE_LOCK=1: taken, as before). A
+        // program whose regions must be looked at again after a change of pools is the executor's.
+        static const bool locked = std::getenv("OOT_POINTER_TABLE_LOCK") && std::atoi(std::getenv("OOT_POINTER_TABLE_LOCK")) != 0;
+        std::shared_lock lock{mutex, std::defer_lock}; if (locked) lock.lock();
+        if (const auto it = programs.find(program); it != programs.end() && it->second.generation == generation) { have = true; std::memcpy(result, it->second.regions, sizeof result); }
+        else if (it != programs.end()) stale = true;
+        if (stale && !locked) { RESOLVE_BAIL(); return result; }
+    }
+    else { std::shared_lock lock{mutex};
       if (const auto it = programs.find(program); it != programs.end() && it->second.generation == generation) { have = true; std::memcpy(result, it->second.regions, sizeof result); } // (known, be it that it reaches nothing)
       else if (it != programs.end()) stale = true;
       if (const auto it = read.find(key); it != read.end() && it->second.first == generation) fresh = frame_number - it->second.second < 120; }
@@ -649,11 +668,11 @@ u32 DriverBankUsed(const StageState& stage, u32 bank) {
     if (bank == 2) return 0x220;
     return DriverBankSize;
 }
-void SynthesizeDriverBank(StageState& stage, u32 bank, u8* out) {
+void SynthesizeDriverBank(StageState& stage, u32 bank, u8* out, const PointerRegion* pointers = nullptr) {
     std::memset(out, 0, DriverBankUsed(stage, bank));
 #ifdef OOT_SHADER_LONGSHOT
     if (bank == 0) { // (the stage's pointer table: its programs read these words from the bank itself)
-        const PointerRegion* e = PointerTable(stage);
+        const PointerRegion* e = pointers ? pointers : PointerTable(stage);
         for (u32 i = 0; i < PointerTableEntries; ++i) { const u32 words[4] = {(u32)e[i].address, (u32)(e[i].address >> 32), (u32)e[i].size, 0};
             std::memcpy(out + PointerTableOffset + 16 * i, words, 16); }
     }
@@ -730,8 +749,43 @@ VkDescriptorBufferInfo DriverBankDescriptor(StageState& stage, u32 bank) {
     // this ring cycle; the ring then wraps (a full flush) far less often.
     alignas(16) static thread_local u8 bank_data[DriverBankSize];
     const u32 used = DriverBankUsed(stage, bank);
-    SynthesizeDriverBank(stage, bank, bank_data);
+    // A program's literals (bank 1) are the same bytes for every draw of it: where this thread wrote them in this
+    // cycle of the ring is remembered by program, and nothing is made, summed or compared again.
+    // OOT_LITERAL_BANK_MEMO=0: made and looked up by content like the other banks.
+    struct Literals { u64 generation = ~0ull; std::unordered_map<const ShaderCode*, u64> at; };
+    static thread_local Literals literals;
+    static const bool literal_memo = []{ const char* e = std::getenv("OOT_LITERAL_BANK_MEMO"); return !e || e[0] != '0'; }();
+    const bool literal = literal_memo && bank == 1 && stage.shader;
+    if (literal) {
+        if (literals.generation != ring_generation) { literals.at.clear(); literals.generation = ring_generation; }
+        if (const auto it = literals.at.find(stage.shader); it != literals.at.end()) return {ring.buffer, it->second, used};
+    }
     const bool compute_bank0 = bank == 0 && &stage == &(*tls_state).stages[5]; // patched by indirect dispatch
+    // A draw's bank 0 is the storage buffers bound to the seven stages and the draw's base vertex and instance (and
+    // the stage's pointer table): two 64-bit sums of those few words name its 2 KiB, and where this thread wrote a
+    // bank of that name in this cycle of the ring is remembered, so that most are neither made nor summed nor
+    // compared (0.9 us each before, 1,370 a frame in the Market). OOT_TABLE_BANK_MEMO=0: by content, as before.
+    struct Tables { u64 generation = ~0ull; std::unordered_map<u64, std::pair<u64, u64>> at; };
+    static thread_local Tables tables;
+    static const bool table_memo = []{ const char* e = std::getenv("OOT_TABLE_BANK_MEMO"); return !e || e[0] != '0'; }();
+    const bool table = table_memo && bank == 0 && !compute_bank0;
+    u64 table_key[2]{};
+    const PointerRegion* pointers = nullptr;
+    if (table) {
+        StateSum sum;
+        constexpr u32 HardwareToPublic[] = {0, 3, 4, 2, 1, 6, 7};
+        for (u32 hw = 0; hw < 7; ++hw) { const auto& owner = (*tls_state).stages[HardwareToPublic[hw]];
+            for (u32 i = 0; i < 16; ++i) if (owner.storage[i].address) { sum.word(hw * 16 + i); sum.word(owner.storage[i].address); sum.word((u32)owner.storage[i].size); } }
+        sum.word((u64)draw_base_vertex | (u64)draw_base_instance << 32);
+#ifdef OOT_SHADER_LONGSHOT
+        { const PointerRegion* e = pointers = PointerTable(stage); if (resolve_bail) return {ring.buffer, 0, used};
+          for (u32 i = 0; i < PointerTableEntries; ++i) if (e[i].address) { sum.word(0x1000 + i); sum.word(e[i].address); sum.word((u32)e[i].size); } }
+#endif
+        table_key[0] = sum.a; table_key[1] = sum.b;
+        if (tables.generation != ring_generation) { tables.at.clear(); tables.generation = ring_generation; }
+        if (const auto it = tables.at.find(sum.a); it != tables.at.end() && it->second.first == sum.b) return {ring.buffer, it->second.second, used};
+    }
+    SynthesizeDriverBank(stage, bank, bank_data, pointers);
     u64 hash = (0xcbf29ce484222325ull ^ bank) * 0x100000001b3ull ^ used;
     const u64 align = std::max<u64>(vk.properties.limits.minUniformBufferOffsetAlignment, 256);
     if (!compute_bank0) {
@@ -750,13 +804,18 @@ VkDescriptorBufferInfo DriverBankDescriptor(StageState& stage, u32 bank) {
         Last* const mine = memo && stage_index < 9 && bank < 4 ? &last[stage_index][bank] : nullptr;
         if (mine && mine->generation == ring_generation && mine->used == used && std::memcmp(mine->data.data(), bank_data, used) == 0)
             return {ring.buffer, mine->at, used};
-        const auto remember = [&](u64 at) { if (mine) { mine->generation = ring_generation; mine->at = at; mine->used = used; mine->data.assign(bank_data, bank_data + used); } };
-        const u64* words = reinterpret_cast<const u64*>(bank_data);
-        for (u32 i = 0; i < used / 8; ++i) hash = (hash ^ words[i]) * 0x100000001b3ull;
-        const auto found = local.banks.find(hash);
-        // (Compared against a CPU shadow: reading the host-visible ring itself is very slow.)
-        if (found != local.banks.end() && std::memcmp(ring_shadow.data() + found->second, bank_data, used) == 0) {
-            remember(found->second); return {ring.buffer, found->second, used}; }
+        const auto remember = [&](u64 at) { if (literal) literals.at[stage.shader] = at;
+            if (table) tables.at[table_key[0]] = {table_key[1], at};
+            if (mine) { mine->generation = ring_generation; mine->at = at; mine->used = used; mine->data.assign(bank_data, bank_data + used); } };
+        // (a bank named by what it is made from - `table` - is not also looked up by its bytes)
+        if (!table) {
+            const u64* words = reinterpret_cast<const u64*>(bank_data);
+            for (u32 i = 0; i < used / 8; ++i) hash = (hash ^ words[i]) * 0x100000001b3ull;
+            const auto found = local.banks.find(hash);
+            // (Compared against a CPU shadow: reading the host-visible ring itself is very slow.)
+            if (found != local.banks.end() && std::memcmp(ring_shadow.data() + found->second, bank_data, used) == 0) {
+                remember(found->second); return {ring.buffer, found->second, used}; }
+        }
         local.used = (local.used + align - 1) & ~(align - 1);
         if (local.used + DriverBankSize > local.size) {
             std::lock_guard ring_lock{ring_mutex};
@@ -766,8 +825,8 @@ VkDescriptorBufferInfo DriverBankDescriptor(StageState& stage, u32 bank) {
         }
         const u64 at = local.base + local.used;
         std::memcpy(ring.mapped + at, bank_data, used);
-        std::memcpy(ring_shadow.data() + at, bank_data, used);
-        local.banks[hash] = at; local.used += used;
+        if (!table) { std::memcpy(ring_shadow.data() + at, bank_data, used); local.banks[hash] = at; }
+        local.used += used;
         remember(at);
         return {ring.buffer, at, used};
     }
@@ -1690,8 +1749,52 @@ bool SameResources(const std::vector<ShaderVariant*>& a,const std::vector<Shader
     return true;
 }
 Pipeline& GetPipeline(bool mesh);
+// A thread resolving draws ahead remembers which pipeline a draw's state gave it. Finding the pipeline is otherwise
+// the same work for every draw: a translation request per stage to pick each program's variant, the state as the
+// pipeline's description, a key string of both and a table lookup, 1.6 us a draw in all with eight threads at it
+// (the Market: 2.8 ms of the 15 ms of processor time a frame's draws take to resolve). The game draws object by
+// object, each with its own program, so nearly every draw asks (the fast path covers only a draw that follows one
+// of its own program).
+// What is remembered is keyed by everything the lookup reads of the state, as it stands (two 64-bit sums of the
+// programs, the vertex format, the targets and their formats, blending, depth, polygon and the few single words),
+// and holds only if each variant's constants still read as they did when it was translated - the test the lookup
+// itself makes - and the pipeline still has those variants. Anything else takes the lookup. Pipelines and variants
+// live for the whole run. OOT_PIPELINE_MEMO=0: every draw looks its pipeline up.
+bool PipelineMemoOn(){static const bool on=[]{const char* e=std::getenv("OOT_PIPELINE_MEMO");return !e||e[0]!='0';}();return on;}
+struct PipelineMemo{u64 a=0,b=0;Pipeline* pipeline=nullptr;ShaderVariant* variants[5]{};u32 count=0;};
+constexpr size_t PipelineMemoSize=8192;
+std::atomic<u64> pipeline_memo_stats[2]; // (OOT_PARALLEL_TIMES)
+void PipelineStateSum(bool mesh,StateSum& h){
+    const State& st=*tls_state;
+    // (the state as the pipeline's description has it: the raw words carry bits that mean nothing and differ from
+    // draw to draw; with what else chooses a program's variant: the programs, the point size, the depth convention)
+    std::array<VkFormat,8> colors{};VkFormat depth=VK_FORMAT_UNDEFINED,stencil=VK_FORMAT_UNDEFINED;u32 samples=1;
+    for(u32 i=0;i<st.color_count;++i)if(st.targets.colors[i]){auto* t=HostTexture(st.targets.colors[i]);colors[i]=st.targets.color_views[i].format?GetFormat(st.targets.color_views[i].format).vk:t->info.vk;samples=t->samples;}
+    if(st.targets.depth){auto* t=HostTexture(st.targets.depth);if(t->info.depth)depth=t->info.vk;if(t->info.stencil)stencil=t->info.vk;samples=t->samples;}
+    const PipelineDesc d=MakeDesc(mesh,colors,depth,stencil,samples);
+    h.bytes(&d,sizeof d);
+    for(const auto& stage:st.stages)h.word(reinterpret_cast<u64>(stage.shader));
+    {u32 size;std::memcpy(&size,&st.point_size,4);h.word((u64)size|(u64)DepthNearIsMinusW()<<32|(u64)mesh<<33);}
+    // (a colour target's own format where a view names another: the fragment program's output types follow the view's, as the description does)
+}
 Pipeline& GetPipeline(bool mesh) {
     {static const bool old=std::getenv("OOT_OLD_PIPELINE")!=nullptr;if(old)return GetPipelineOld(mesh);}
+    PipelineMemo* memo=nullptr;StateSum sum;
+    static const bool memo_times=std::getenv("OOT_PARALLEL_TIMES")!=nullptr;
+    if(resolve_worker&&PipelineMemoOn()){
+        static thread_local std::vector<PipelineMemo> table(PipelineMemoSize);
+        PipelineStateSum(mesh,sum);
+        memo=&table[sum.a&(PipelineMemoSize-1)];
+        if(memo->pipeline&&memo->a==sum.a&&memo->b==sum.b&&memo->pipeline->shaders.size()==memo->count){
+            bool holds=true;
+            for(u32 i=0;i<memo->count&&holds;++i){ShaderVariant* v=memo->variants[i];
+                if(memo->pipeline->shaders[i]!=v){holds=false;break;}
+                auto& stage=(*tls_state).stages[ShaderPublicStage[v->source->stage]];
+                for(const auto& d:v->compiled.dependencies)if(CurrentDependencyValue(stage,d)!=d.value){holds=false;break;}}
+            if(holds){if(memo_times)pipeline_memo_stats[0].fetch_add(1,std::memory_order_relaxed);return *memo->pipeline;}
+        }
+        if(memo_times)pipeline_memo_stats[1].fetch_add(1,std::memory_order_relaxed);
+    }
     std::vector<ShaderVariant*> active;
     ShaderVariant* previous=nullptr;u32 binding=0;
     const std::initializer_list<u32> order=mesh?std::initializer_list<u32>{6u,7u,1u}:std::initializer_list<u32>{0u,3u,4u,2u,1u};
@@ -1734,7 +1837,9 @@ Pipeline& GetPipeline(bool mesh) {
         else{std::shared_lock reading{pipeline_tables_mutex};
             const auto in_table=pipelines.find(key);
             if(in_table!=pipelines.end()&&in_table->second->touched){known=in_table->second.get();met.emplace(key,known);}}
-        if(known&&(known->shaders==active||SameResources(known->shaders,active)))return *known;
+        if(known&&(known->shaders==active||SameResources(known->shaders,active))){
+            if(memo&&active.size()<=5&&known->shaders==active){memo->a=sum.a;memo->b=sum.b;memo->pipeline=known;memo->count=(u32)active.size();for(size_t i=0;i<active.size();++i)memo->variants[i]=active[i];}
+            return *known;}
         RESOLVE_BAIL();return untranslatable; // (a new pipeline, or one made before the game and not used yet: the executor's)
     }
     std::unique_lock tables{pipeline_tables_mutex};
@@ -4467,6 +4572,8 @@ bool IsSerialItem(Op op){return op==Op::ClearColor||op==Op::ClearColori||op==Op:
 bool IsDrawCommand(Op op){return op==Op::DrawArrays||op==Op::DrawElements||op==Op::DrawArraysInstanced||op==Op::DrawElementsInstanced||op==Op::DrawElementsBaseVertex;}
 void ResolveSegment(const CommandList& list,size_t begin,size_t end,SegmentOutput& out){
     State* const saved=tls_state;
+    static const bool times=std::getenv("OOT_PARALLEL_TIMES")!=nullptr;
+    struct Ticks{u64 t0;~Ticks(){if(t0){resolve_ticks[0]+=__rdtsc()-t0;++resolve_ticks[1];}}} ticks{times?__rdtsc():0};
     tls_state=&out.state;resolve_out=&out;resolve_checked=&out.checked;resolve_worker=true;resolve_bail=false;fast_draw.valid=false;fast_draw_allowed=false;
     const bool mesh_ahead=MeshAhead()&&!LogThisFrame()&&!std::getenv("OOT_MESH_INDIRECT_CPU");
     for(size_t i=begin;i<end;++i){
@@ -4497,13 +4604,13 @@ void ResolveSegment(const CommandList& list,size_t begin,size_t end,SegmentOutpu
     resolve_worker=false;resolve_bail=false;resolve_out=nullptr;resolve_checked=nullptr;tls_state=saved;fast_draw.valid=false;fast_draw_allowed=false;
 }
 // The segment's state changes alone: what the next segment starts from.
-void ApplyStateOnly(const CommandList& list,size_t begin,size_t end){
+void ApplyStateOnly(const CommandList& list,size_t begin,size_t end,bool images=true){
     for(size_t i=begin;i<end;++i){
         const Command& command=list.commands[i];const Op op=(Op)command.op;
         if(IsDrawCommand(op))(*tls_state).primitive=command.x[0];
         else if(IsSerialItem(op)){if(op==Op::DrawMeshTasks||op==Op::DrawMeshTasksIndirect)(*tls_state).primitive=4;}
         else if(op!=Op::ReportCounter&&op!=Op::ResetCounter&&op!=Op::Barrier)ExecuteRenderCommand(command);
-        if(op==Op::SetRenderTargets){ // (render targets get their images now: the threads resolving the draws only read)
+        if(op==Op::SetRenderTargets&&images){ // (render targets get their images now: the threads resolving the draws only read)
             const auto& targets=(*tls_state).targets;
             for(u32 c=0;c<(*tls_state).color_count;++c)if(targets.colors[c])if(Texture* t=HostTexture(targets.colors[c]))EnsureImage(*t);
             if(targets.depth)if(Texture* t=HostTexture(targets.depth))EnsureImage(*t);
@@ -4588,7 +4695,16 @@ struct ResolvePool {
     std::mutex mutex;std::condition_variable wake;
     const std::vector<ParallelSegment>* segments=nullptr;std::vector<std::unique_ptr<SegmentOutput>> outputs;u32 count=0;
     std::atomic<u32> next{0},done{0},active{0};std::atomic<u64> generation{0};std::atomic<bool> open{false};
-    void Work(){for(;;){const u32 k=next.fetch_add(1);if(k>=count)break;const auto& seg=(*segments)[k];ResolveSegment(*seg.list,seg.begin,seg.end,*outputs[k]);done.fetch_add(1);}}
+    // (segments below `ready` have their entry state: the executor may still be working those of the later ones out)
+    alignas(64) std::atomic<u32> ready{0};
+    void Work(){for(;;){u32 k=next.load();if(k>=count)break;
+        if(k>=ready.load(std::memory_order_acquire)){
+#if defined(__x86_64__)||defined(__i386__)
+            __builtin_ia32_pause();
+#endif
+            continue;}
+        if(!next.compare_exchange_weak(k,k+1))continue;
+        const auto& seg=(*segments)[k];ResolveSegment(*seg.list,seg.begin,seg.end,*outputs[k]);done.fetch_add(1);}}
     void Loop(){
         rt::SetThreadName("nvn-resolve");
         u64 seen=0;
@@ -4650,10 +4766,51 @@ void ExecuteSegmentsParallel(const std::vector<ParallelSegment>& segments,const 
     auto& pool=Resolvers();
     while(pool.outputs.size()<segments.size())pool.outputs.push_back(std::make_unique<SegmentOutput>());
     static State entry_state;entry_state=main_state;
+    static State exit_state;
+    // The state pass runs while the helper threads already resolve: a segment is theirs as soon as its entry state is
+    // worked out (ResolvePool::ready), and the executor, which works the states out some ten times faster than one
+    // thread resolves, joins them when it is through. Before, the helpers stood by for the whole pass, 1.0 ms a frame
+    // in the Market. The pass only executes state commands (ParallelRunEnd), on the executor's own state. What it did
+    // besides is done first: the images of the render targets the group sets, and the group's indirect mesh draws.
+    // Not where the group may still be run in order once its states are known (the depth-writing groups below), nor
+    // with the group trace. OOT_STATE_PASS_OVERLAP=0: the pass first, as before.
+    static const bool depth_in_order=!(std::getenv("OOT_PARALLEL_DEPTH_PASSES")!=nullptr||((!OcclusionQueries()||OcclusionOnCpu())&&std::getenv("OOT_SERIAL_DEPTH_PASSES")==nullptr));
+    static const bool overlap_on=[]{const char* e=std::getenv("OOT_STATE_PASS_OVERLAP");return !e||e[0]!='0';}()&&!std::getenv("OOT_PARALLEL_GROUP_TRACE");
+    const bool overlap=overlap_on&&!depth_in_order;
+    const auto start_helpers=[&](u32 ready){
+        pool.segments=&segments;pool.count=(u32)segments.size();pool.next.store(0);pool.done.store(0);pool.ready.store(ready);pool.open.store(true);
+        pool.generation.fetch_add(1);
+        {std::lock_guard wake_lock{pool.mutex};}pool.wake.notify_all();};
+    const auto prepare=[&](size_t k)->SegmentOutput&{
+        auto& out=*pool.outputs[k];out.items.clear();out.used=0;out.snapshots_used=0;out.reasons.clear();out.checked.clear();out.bail=~size_t{0};out.group_reports=&report_addresses;
+        out.state=main_state;return out;};
+    // (the group's indirect mesh draws, found before the helper threads start: they resolve those draws from the slots
+    // given here. The conversion itself is recorded below, before anything of the group is committed.)
+    static std::vector<u64> mesh_sources;bool mesh_scanned=false;
+    {static const bool preclamp=!std::getenv("OOT_MESH_PRECLAMP")||std::atoi(std::getenv("OOT_MESH_PRECLAMP"))!=0;
+     static const bool cpu_args=std::getenv("OOT_MESH_INDIRECT_CPU")!=nullptr;
+     if(MeshAhead()&&preclamp&&!cpu_args){mesh_scanned=true;mesh_sources.clear();mesh_preclamped.clear();
+        for(const auto& seg:segments)for(size_t i=seg.begin;i<seg.end;++i)if((Op)seg.list->commands[i].op==Op::DrawMeshTasksIndirect){
+            const u64 address=seg.list->commands[i].x[0];
+            if(mesh_preclamped.count(address)||mesh_preclamped.size()>=IndirectClamp::Slots/4)continue;
+            mesh_preclamped[address]=u64(indirect_clamp.next++%IndirectClamp::Slots)*16;mesh_sources.push_back(address);}}}
+    if(overlap){
+        for(const auto& seg:segments)for(size_t i=seg.begin;i<seg.end;++i){const Command& c=seg.list->commands[i];
+            if((Op)c.op!=Op::SetRenderTargets)continue;
+            RenderTargets targets;std::memcpy(&targets,c.data.data(),sizeof targets);
+            for(u32 n=0;n<c.x[0]&&n<8;++n)if(targets.colors[n])if(Texture* t=HostTexture(targets.colors[n]))EnsureImage(*t);
+            if(targets.depth)if(Texture* t=HostTexture(targets.depth))EnsureImage(*t);}
+        start_helpers(0);
+        for(size_t k=0;k<segments.size();++k){
+            prepare(k);
+            ApplyStateOnly(*segments[k].list,segments[k].begin,segments[k].end,false);
+            pool.ready.store((u32)k+1,std::memory_order_release);}
+        exit_state=main_state;
+    }
+    else{
     u32 depth_writing=0,other=0;
     for(size_t k=0;k<segments.size();++k){ // each segment's entry state
-        auto& out=*pool.outputs[k];out.items.clear();out.used=0;out.snapshots_used=0;out.reasons.clear();out.checked.clear();out.bail=~size_t{0};out.group_reports=&report_addresses;
-        out.state=main_state;
+        auto& out=prepare(k);
         {u32 draws=0;for(size_t i=segments[k].begin;i<segments[k].end;++i){const Op op=(Op)segments[k].list->commands[i].op;draws+=IsDrawCommand(op)||op==Op::DrawMeshTasks||op==Op::DrawMeshTasksIndirect;}
          ((out.state.depth&3)==3&&out.state.targets.depth?depth_writing:other)+=draws;}
         ApplyStateOnly(*segments[k].list,segments[k].begin,segments[k].end);
@@ -4671,6 +4828,7 @@ void ExecuteSegmentsParallel(const std::vector<ParallelSegment>& segments,const 
     {static const bool all=std::getenv("OOT_PARALLEL_DEPTH_PASSES")!=nullptr||((!OcclusionQueries()||OcclusionOnCpu())&&std::getenv("OOT_SERIAL_DEPTH_PASSES")==nullptr);
      if(!all&&depth_writing>other){
         main_state=entry_state;fast_draw.valid=false;fast_draw_allowed=false;
+        mesh_preclamped.clear(); // (found above for a group resolved ahead: this one's mesh draws convert their arguments one by one)
         for(const auto& segment:segments)ExecuteSegmentSerial(*segment.list,segment.begin,segment.end);
         ++parallel_stats.depth_groups;
         return;}}
@@ -4681,20 +4839,9 @@ void ExecuteSegmentsParallel(const std::vector<ParallelSegment>& segments,const 
         u32 draws=0,mesh=0,reports=0;for(size_t i=segments[k].begin;i<segments[k].end;++i){const Op op=(Op)segments[k].list->commands[i].op;draws+=IsDrawCommand(op);mesh+=op==Op::DrawMeshTasks||op==Op::DrawMeshTasksIndirect;reports+=op==Op::ReportCounter;}
         RT_LOG("  frame %llu segment %zu/%zu: colour %ux%u f%u (%u targets) depth %ux%u, state depth %#x cond %#llx; %u draws %u mesh %u reports",(unsigned long long)frame_number,k,segments.size(),c?c->width:0,c?c->height:0,c?c->format:0,st.color_count,
             d?d->width:0,d?d->height:0,(u32)st.depth,(unsigned long long)st.render_condition,draws,mesh,reports);}}
-    static State exit_state;exit_state=main_state;
-    // (the group's indirect mesh draws, found before the helper threads start: they resolve those draws from the slots
-    // given here. The conversion itself is recorded below, before anything of the group is committed.)
-    static std::vector<u64> mesh_sources;bool mesh_scanned=false;
-    {static const bool preclamp=!std::getenv("OOT_MESH_PRECLAMP")||std::atoi(std::getenv("OOT_MESH_PRECLAMP"))!=0;
-     static const bool cpu_args=std::getenv("OOT_MESH_INDIRECT_CPU")!=nullptr;
-     if(MeshAhead()&&preclamp&&!cpu_args){mesh_scanned=true;mesh_sources.clear();mesh_preclamped.clear();
-        for(const auto& seg:segments)for(size_t i=seg.begin;i<seg.end;++i)if((Op)seg.list->commands[i].op==Op::DrawMeshTasksIndirect){
-            const u64 address=seg.list->commands[i].x[0];
-            if(mesh_preclamped.count(address)||mesh_preclamped.size()>=IndirectClamp::Slots/4)continue;
-            mesh_preclamped[address]=u64(indirect_clamp.next++%IndirectClamp::Slots)*16;mesh_sources.push_back(address);}}}
-    pool.segments=&segments;pool.count=(u32)segments.size();pool.next.store(0);pool.done.store(0);pool.open.store(true);
-    pool.generation.fetch_add(1);
-    {std::lock_guard wake_lock{pool.mutex};}pool.wake.notify_all();
+    exit_state=main_state;
+    start_helpers((u32)segments.size());
+    }
     if(times){t1=clock();u32 all=0,most=0;for(const auto& seg:segments){u32 d=0;for(size_t i=seg.begin;i<seg.end;++i)d+=IsDrawCommand((Op)seg.list->commands[i].op);all+=d;most=std::max(most,d);}td+=all;tmax+=all?most*100/all:0;}
     pool.Work();
     if(times)t2=clock();
@@ -4833,6 +4980,8 @@ void NextFrame() {
     ++frame_number;
     if(frame_number%30==0)PollGpuProfileSwitch();
     frame_skipping=FrameSkipOn()&&skip_level&&frame_number%(skip_level+1)!=0;
+    if(frame_number%300==0&&resolve_ticks[1].load()){const u64 ticks=resolve_ticks[0].exchange(0),lists=resolve_ticks[1].exchange(0);
+        RT_LOG("resolving a frame: %.0f lists, %.2f ms of processor time over all threads (3.4 GHz counter assumed); pipelines remembered %.0f, looked up %.0f",lists/300.0,ticks/(3.4e6*300),pipeline_memo_stats[0].exchange(0)/300.0,pipeline_memo_stats[1].exchange(0)/300.0);}
     if(frame_number%300==0){ReportParallelStats();ReportDrawCpuProfile();ReportGpuProfile();{static u64 lf=0,ld=0;static const bool st=std::getenv("OOT_SET_STATS")!=nullptr;if(st&&stats.draws>ld)RT_LOG("fast draws: %.0f%% of %.0f draws per frame",100.0*(fast_draw_count-lf)/(stats.draws-ld),(stats.draws-ld)/300.0);if(st){std::string b;for(u32 i=0;i<128;++i)if(fast_draw_breakers[i]>300){char t[32];std::snprintf(t,sizeof t," op%u:%.1f",i,fast_draw_breakers[i]/300.0);b+=t;}
             RT_LOG("  fast path ended by (per frame):%s; declined: flush %.1f pools %.1f pass %.1f shader %.1f constants %.1f texture handle %.1f texture not ready %.1f storage %.1f; textures patched %.1f, pipelines changed %.1f; resolutions taken back %.1f, made anew %.1f (new batch %.1f, first of its pipeline %.1f, stale %.1f, patch failed %.1f; not kept: other resources %.1f, ineligible %.1f)",b.c_str(),fast_draw_fails[0]/300.0,fast_draw_fails[1]/300.0,fast_draw_fails[2]/300.0,fast_draw_fails[3]/300.0,fast_draw_fails[4]/300.0,fast_draw_fails[5]/300.0,fast_draw_fails[6]/300.0,fast_draw_fails[7]/300.0,fast_texture_patches.exchange(0)/300.0,fast_pipeline_swaps.exchange(0)/300.0,resolve_cache_hits.exchange(0)/300.0,resolve_cache_misses.exchange(0)/300.0,resolve_cache_why[0].exchange(0)/300.0,resolve_cache_why[1].exchange(0)/300.0,resolve_cache_why[2].exchange(0)/300.0,resolve_cache_why[3].exchange(0)/300.0,resolve_cache_why[4].exchange(0)/300.0,resolve_cache_why[5].exchange(0)/300.0);
             {std::string w;for(u32 i=0;i<136;++i)if(slow_draw_why[i]>150){char t[40];std::snprintf(t,sizeof t,i<128?" op%u:%.1f":i==128?" nopush:%.1f":i==129?" ineligible:%.1f":i==130?" writes:%.1f":i==131?" predicate:%.1f":" mesh:%.1f",i<128?i:0,slow_draw_why[i]/300.0);if(i>=128)std::snprintf(t,sizeof t,i==128?" nopush:%.1f":i==129?" ineligible:%.1f":i==130?" writes:%.1f":i==131?" predicate:%.1f":" mesh:%.1f",slow_draw_why[i]/300.0);w+=t;}RT_LOG("  full-path draws caused by (per frame):%s",w.c_str());std::memset(slow_draw_why,0,sizeof slow_draw_why);}std::memset(fast_draw_breakers,0,sizeof fast_draw_breakers);std::memset(fast_draw_fails,0,sizeof fast_draw_fails);}lf=fast_draw_count;ld=stats.draws;}static const bool rate=std::getenv("OOT_BINDING_RATE")!=nullptr;if(rate)ReportBindingRate();}

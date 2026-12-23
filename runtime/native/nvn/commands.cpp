@@ -243,7 +243,8 @@ size_t ParallelRunEnd(const CommandList& list, size_t begin, size_t end, u32* dr
     return end;
 }
 constexpr u32 ParallelRunDraws = 12;   // a run of fewer draws is not worth a group
-constexpr u32 ParallelChunkDraws = 16; // draws a thread resolves in one piece (a run is cut wherever that many are reached)
+// draws a thread resolves in one piece (a run is cut wherever that many are reached). OOT_PARALLEL_CHUNK=<draws>.
+const u32 ParallelChunkDraws = []{ const char* e = std::getenv("OOT_PARALLEL_CHUNK"); return e ? (u32)std::clamp(std::atoi(e), 2, 256) : 16u; }();
 // A run's commands as pieces of about ParallelChunkDraws draws (each starts from the state the commands before leave).
 void AddChunks(std::vector<ParallelSegment>& group, const CommandList& list, size_t begin, size_t end, u32 draws) {
     const u32 pieces = std::max(1u, (draws + ParallelChunkDraws / 2) / ParallelChunkDraws), each = std::max(1u, draws / pieces);
@@ -310,6 +311,31 @@ bool RunParallelGroup(QueueContext& c, Work& w) {
             if (trace && shown++ < 60) RT_LOG("parallel group %u of frame %llu: %zu segments, %u draws", ordinal, (unsigned long long)frame, group.size(), total);
             const u32 bit = std::min(ordinal++, 31u);
             if (!((mask >> bit) & 1)) { for (const auto& segment : group) ExecuteSegmentSerial(*segment.list, segment.begin, segment.end); return true; } } }
+    {   // The group's last pieces are cut finer. When the pieces run out, the executor waits for those the helper
+        // threads are still in the middle of - most of a piece's time, once a group: 16 draws were 85 us, 1.05 ms a
+        // frame over the Market's 13 groups. With the last 32 draws or so in pieces of 4 it waits for a quarter of
+        // that. (Small pieces throughout cost more than they save: each starts from a copy of the whole state.)
+        // OOT_PARALLEL_TAIL=<draws a piece> (0: as the rest).
+        static const u32 tail = []{ const char* e = std::getenv("OOT_PARALLEL_TAIL"); return e ? (u32)std::clamp(std::atoi(e), 0, 64) : 4u; }();
+        if (tail && tail < ParallelChunkDraws) {
+            const auto draws_of = [](const ParallelSegment& seg) { u32 n = 0;
+                for (size_t i = seg.begin; i < seg.end; ++i) switch ((Op)seg.list->commands[i].op) {
+                    case Op::DrawArrays: case Op::DrawElements: case Op::DrawArraysInstanced: case Op::DrawElementsInstanced: case Op::DrawElementsBaseVertex: ++n; break;
+                    default: break; }
+                return n; };
+            size_t first = group.size(); u32 left = tail * 8;
+            while (first > 0 && left) { const u32 d = draws_of(group[first - 1]); --first; left = d >= left ? 0 : left - d; }
+            static std::vector<ParallelSegment> fine; fine.clear();
+            for (size_t k = first; k < group.size(); ++k) { const ParallelSegment seg = group[k]; size_t from = seg.begin; u32 in_piece = 0;
+                for (size_t i = seg.begin; i < seg.end; ++i) switch ((Op)seg.list->commands[i].op) {
+                    case Op::DrawArrays: case Op::DrawElements: case Op::DrawArraysInstanced: case Op::DrawElementsInstanced: case Op::DrawElementsBaseVertex:
+                        if (++in_piece >= tail && i + 1 < seg.end) { fine.push_back({seg.list, from, i + 1}); from = i + 1; in_piece = 0; }
+                        break;
+                    default: break; }
+                if (from < seg.end) fine.push_back({seg.list, from, seg.end}); }
+            group.resize(first); group.insert(group.end(), fine.begin(), fine.end());
+        }
+    }
     std::sort(reports.begin(), reports.end());
     ExecuteSegmentsParallel(group, reports);
     return true;
