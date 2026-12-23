@@ -2710,6 +2710,7 @@ struct DrawPacket {
     // (a draw resolved ahead of its turn, see SegmentOutput: its render pass, for the executor to commit)
     Texture* reads[14];u8 read_count;bool touch_unknown; /* (the textures it samples, for NoteDrawTouch; unknown: more than fit, or it writes storage) */
     std::array<Texture*,8> colors;Texture* depth_target;VkExtent2D extent;std::array<VkRenderingAttachmentInfo,8> attachments;VkRenderingAttachmentInfo da;u32 color_count;std::vector<u64> key;u64 profile_key;Pipeline* set_pipeline;std::vector<Texture*> to_general;bool end_pass_after;
+    u64 made_frame=0;u32 made_serial=0;bool made_by_worker=false; // (for a crash report: where and when it was resolved)
     void OwnWrites(){
         size_t nb=0,ni=0;for(u32 i=0;i<write_count;++i){if(write_data[i].pBufferInfo)nb+=write_data[i].descriptorCount;else ni+=write_data[i].descriptorCount;}
         writes.assign(write_data,write_data+write_count);buffers.resize(nb);images.resize(ni);nb=ni=0;
@@ -2724,8 +2725,29 @@ constexpr u32 DrawPacketRing=2048;
 static_assert(DrawPacketRing>=2*AsyncDrawQueue);
 // Records a draw into the open render pass (this thread, or the recorder thread: nothing but the packet and what
 // only recording touches is read). `other_serial`: OtherWorkSerial() where the draw stands in the recording order.
+// The packet the recorder is recording, for the fault handler: a fault inside the driver there has so far been a
+// descriptor write with a handle the driver could not follow, and the log should say which.
+const DrawPacket* volatile recording_packet=nullptr;
+} // namespace
+void DumpRecordingPacket(){
+    const DrawPacket* p=recording_packet;if(!p)return;
+    char line[256];
+    int n=std::snprintf(line,sizeof line,"[rt]   recording a draw: resolved at frame %llu (now %llu) as number %u %s, op %u, pipeline %p layout %p, %u writes%s, fragment program %#llx\n",
+        (unsigned long long)p->made_frame,(unsigned long long)frame_number,p->made_serial,p->made_by_worker?"on a resolve thread":"on the executor",p->op,(void*)p->pipeline,(void*)p->layout,
+        p->write_count,p->write_data==p->writes.data()?" (its own copy)":" (the draw's list)",(unsigned long long)p->profile_key);
+    (void)!write(2,line,n);
+    for(u32 i=0;i<p->write_count&&i<64;++i){const auto& w=p->write_data[i];
+        n=std::snprintf(line,sizeof line,"[rt]     write %u: binding %u, type %u, count %u:",i,w.dstBinding,(u32)w.descriptorType,w.descriptorCount);
+        for(u32 k=0;k<w.descriptorCount&&k<4&&n<200;++k){
+            if(w.pBufferInfo)n+=std::snprintf(line+n,sizeof line-n," buffer %p+%#llx",(void*)w.pBufferInfo[k].buffer,(unsigned long long)w.pBufferInfo[k].offset);
+            else if(w.pImageInfo)n+=std::snprintf(line+n,sizeof line-n," view %p sampler %p",(void*)w.pImageInfo[k].imageView,(void*)w.pImageInfo[k].sampler);}
+        if(n<(int)sizeof line-1)line[n++]='\n';
+        (void)!write(2,line,n);}
+}
+namespace {
 void RecordDrawPacket(VkCommandBuffer cmd,void* packet,u64 other_serial){
     const DrawPacket& p=*static_cast<const DrawPacket*>(packet);auto& vk=Vk();
+    recording_packet=&p;struct Done{~Done(){recording_packet=nullptr;}} recording_done;
     static const bool xt=std::getenv("OOT_EXEC_TIMES")!=nullptr; // (diagnostic: what recording the draws costs, by part; 3.4 GHz counter assumed)
     struct XT{bool on;u64 t0;const DrawPacket& p;u64 mid[4]{};
         ~XT(){if(!on)return;static std::atomic<u64> c[8];static std::atomic<u64> at{0};const u64 t1=__rdtsc();
@@ -3104,24 +3126,30 @@ void Draw(const Command& command) {
         // game keeps (a tile of a shadow or terrain cache, a decal, an icon) would stay missing until the area is
         // loaded again: such a draw waits for its pipeline instead. It is one when a target was not drawn into in the
         // frame before, or the draw's viewport or scissor covers less than nine tenths of it. The rule is from other
-        // ports of this game. OOT_KEPT_TARGET_WAIT_MS=<ms> (default 1500, once a pipeline; 0: left out as before).
+        // ports of this game. OOT_KEPT_TARGET_WAIT_MS=<ms> turns it on (once a pipeline; off by default, see below).
         if(!pipeline.pipeline.load(std::memory_order_acquire)&&pipeline.layout&&!pipeline.waited_kept){
-            static const u32 wait_ms=[]{const char* e=std::getenv("OOT_KEPT_TARGET_WAIT_MS");return e?(u32)std::atoi(e):1500u;}();
+            static const u32 wait_ms=[]{const char* e=std::getenv("OOT_KEPT_TARGET_WAIT_MS");return e?(u32)std::atoi(e):0u;}(); // (OFF by default: in play it froze the picture for seconds after a load, 1.5 s a pipeline)
             if(wait_ms){
                 const u64 now=CurrentFrameNumber();
-                const auto recent=[&](const Texture* t){const u64 d=__atomic_load_n(&t->drawn_frame,__ATOMIC_RELAXED);return d+1>=now&&(d<now||__atomic_load_n(&t->drawn_before,__ATOMIC_RELAXED)+1>=now);};
+                // (a target never drawn into before this frame is new, not kept: the first frame after a load draws the whole
+                // scene into new targets with new pipelines, and waiting for each of those was a stall of seconds)
+                const auto recent=[&](const Texture* t){const u64 d=__atomic_load_n(&t->drawn_frame,__ATOMIC_RELAXED),b=__atomic_load_n(&t->drawn_before,__ATOMIC_RELAXED);
+                    return !d||(d+1>=now&&(d<now||!b||b+1>=now));};
                 bool redrawn=true;u32 w=0,h=0;const Texture* first=nullptr;
                 for(u32 i=0;i<(*tls_state).color_count;++i)if((*tls_state).targets.colors[i]){const Texture* t=HostTexture((*tls_state).targets.colors[i]);if(!t)continue;redrawn&=recent(t);
                     if(!first){first=t;w=std::max(1u,t->width>>(*tls_state).targets.color_views[i].levels_base);h=std::max(1u,t->height>>(*tls_state).targets.color_views[i].levels_base);}}
                 if((*tls_state).targets.depth)if(const Texture* t=HostTexture((*tls_state).targets.depth)){redrawn&=recent(t);if(!first){first=t;w=t->width;h=t->height;}}
                 if(first&&redrawn){const float fw=w*0.9f,fh=h*0.9f;const auto& vp=(*tls_state).viewport;const auto& sc=(*tls_state).scissor;
                     if(std::fabs(vp.width)<fw||std::fabs(vp.height)<fh||(float)sc.extent.width<fw||(float)sc.extent.height<fh)redrawn=false;}
+                // (no more than 150 ms of these waits in one frame: past that the draw is left out as before)
+                static u64 budget_frame=0;static double budget_ms=0;
+                if(first&&!redrawn&&!resolve_worker){if(budget_frame!=now){budget_frame=now;budget_ms=0;}if(budget_ms>=150)redrawn=true;}
                 if(first&&!redrawn){
                     if(resolve_worker){RESOLVE_BAIL();return;} // (the executor waits)
                     pipeline.waited_kept=true;PipelineWorkers().Urgent(&pipeline);
                     const auto from=std::chrono::steady_clock::now();const auto deadline=from+std::chrono::milliseconds(wait_ms);
                     while(!pipeline.pipeline.load(std::memory_order_acquire)&&std::chrono::steady_clock::now()<deadline)std::this_thread::sleep_for(std::chrono::microseconds(200));
-                    const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-from).count();hitch.pipeline_wait+=ms/1000;
+                    const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-from).count();hitch.pipeline_wait+=ms/1000;budget_ms+=ms;
                     static std::atomic<u32> told{0};
                     if(told++<40)RT_LOG("waited %.1f ms for the pipeline of a draw into a kept target (%ux%u format %u, last drawn at frame %llu, now %llu; viewport %.0fx%.0f, scissor %ux%u; fragment program %#llx)%s",
                         ms,w,h,first->format,(unsigned long long)__atomic_load_n(&first->drawn_frame,__ATOMIC_RELAXED),(unsigned long long)now,(*tls_state).viewport.width,(*tls_state).viewport.height,
@@ -3198,6 +3226,7 @@ void Draw(const Command& command) {
     // resolves the next draw (batch.h, PassDraw's `async`).
     static DrawPacket packet_ring[DrawPacketRing];static u32 packet_next=0;
     DrawPacket& pk=resolve_worker?resolve_out->NewPacket():packet_ring[packet_next++%DrawPacketRing];
+    {static std::atomic<u32> made{0};pk.made_frame=frame_number;pk.made_serial=made.fetch_add(1,std::memory_order_relaxed);pk.made_by_worker=resolve_worker;}
     pk.pipeline=pipeline.pipeline;pk.layout=pipeline.layout;pk.push=pipeline.push;pk.set=set;
     pk.write_data=descriptor_write_list.data();pk.write_count=pipeline.push||resolve_worker?(u32)descriptor_write_list.size():0;
     {auto viewport=(*tls_state).viewport;viewport.minDepth=std::clamp(viewport.minDepth,0.f,1.f);viewport.maxDepth=std::clamp(viewport.maxDepth,0.f,1.f);

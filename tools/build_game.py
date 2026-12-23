@@ -274,6 +274,37 @@ def extract(nup, tools, data):
         log("game code: this version's SDK is not the tested one: its graphics functions are mapped when the game first starts")
 
 
+def object_key(pgo=""):
+    """Hash of what every generated source is compiled with (tools/objcache.py keeps objects under it and the
+    source's own bytes): the one header they include, their flags, the compiler."""
+    h = hashlib.sha256()
+    for name in ["runtime/ops.h", "cmake/GameCode.cmake"]:
+        with open(os.path.join(ROOT, name), "rb") as f:
+            h.update(f.read())
+    h.update(compiler_id().encode())
+    h.update(" ".join(TOOLCHAIN).encode())
+    if pgo:
+        h.update(("pgo " + os.path.basename(pgo)).encode())
+    return h.hexdigest()[:32]
+
+
+def prune_objects(cache, started, days=10):
+    """Objects no build has asked for in `days` days go (a build touches each one it takes or makes)."""
+    kept = dropped = 0
+    for folder, _, names in os.walk(cache):
+        for name in names:
+            path = os.path.join(folder, name)
+            try:
+                if name.endswith(".part") or os.path.getmtime(path) < started - days * 86400:
+                    os.remove(path)
+                    dropped += 1
+                else:
+                    kept += os.path.getsize(path)
+            except OSError:
+                pass
+    log(f"kept objects: {kept >> 20} MiB" + (f" ({dropped} old ones dropped)" if dropped else ""))
+
+
 def generate(tools, data, work):
     """C++ for every module into <work>/gen (inputs copied next to the images in <work>/meta)."""
     meta = os.path.join(work, "meta")
@@ -338,7 +369,16 @@ def build_game_code(tools, data, work, jobs, pgo=""):
     gen = generate(tools, data, work)
     build = os.path.join(work, "game-build")
     shutil.rmtree(build, ignore_errors=True)
-    cmake_configure(ROOT, build, [f"-DGEN_DIR={gen}", "-DOOT_GAME_ONLY=ON", f"-DOOT_PGO={pgo}"])
+    # (objects are kept by what they were made from, tools/objcache.py: a build after a small change compiles only
+    # the generated files that came out different. OOT_NO_OBJCACHE=1: every file is compiled.)
+    objects = os.path.join(work, "objects")
+    launcher = []
+    if not os.environ.get("OOT_NO_OBJCACHE"):
+        os.makedirs(objects, exist_ok=True)
+        os.environ["OOT_OBJCACHE"] = objects
+        os.environ["OOT_OBJCACHE_KEY"] = object_key(pgo)
+        launcher = ["-DCMAKE_CXX_COMPILER_LAUNCHER=" + sys.executable + ";" + os.path.join(ROOT, "tools", "objcache.py")]
+    cmake_configure(ROOT, build, [f"-DGEN_DIR={gen}", "-DOOT_GAME_ONLY=ON", f"-DOOT_PGO={pgo}"] + launcher)
     if pgo:
         log("profile-guided: " + ("a training build (counts written to <data>/pgo)" if pgo == "generate" else os.path.basename(pgo)))
     step("compile")
@@ -348,6 +388,8 @@ def build_game_code(tools, data, work, jobs, pgo=""):
     shutil.move(os.path.join(build, lib_name), cached)
     shutil.rmtree(build, ignore_errors=True)
     shutil.rmtree(gen, ignore_errors=True)
+    if launcher:
+        prune_objects(objects, start)
     log(f"game code built in {int(time.time() - start) // 60} min")
     return cached
 

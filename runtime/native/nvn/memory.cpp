@@ -51,6 +51,7 @@ inline int TimedProtect(void* address, size_t size, int protection) {
 #endif
 
 namespace nvn {
+void DumpRecordingPacket(); // (render.cpp)
 extern std::atomic<u64> imports_live; // (live shared imports)
 namespace {
 
@@ -668,6 +669,7 @@ void OnFault(int signal, siginfo_t* info, void* context) {
             void* r = reinterpret_cast<void*>(ret); backtrace_symbols_fd(&r, 1, 2);
         }
         void* frames[32]; const int count = backtrace(frames, 32); backtrace_symbols_fd(frames, count, 2);
+        nvn::DumpRecordingPacket(); // (render.cpp: the draw the recorder was at, if it is this thread's)
     }
     if (previous.sa_flags & SA_SIGINFO) { if (previous.sa_sigaction) { previous.sa_sigaction(signal, info, context); return; } }
     else if (previous.sa_handler != SIG_DFL && previous.sa_handler != SIG_IGN) { previous.sa_handler(signal); return; }
