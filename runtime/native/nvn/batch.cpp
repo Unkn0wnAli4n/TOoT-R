@@ -20,6 +20,7 @@
 #include <deque>
 #include <map>
 #include <set>
+#include <unordered_set>
 #include <vector>
 
 #include "../../native.h"
@@ -34,6 +35,7 @@ namespace {
 
 struct Batch {
     VkCommandBuffer cmd = VK_NULL_HANDLE;
+    int cmd_pool = 0; // (0: cmd is of BatchPool, 1: of HandoffPool)
     std::vector<VkCommandBuffer> earlier; // (SplitForHoist) ended parts and hoist buffers, in execution order before cmd
     VkCommandBuffer hoist = VK_NULL_HANDLE; // the last of `earlier` while it still takes commands
     bool hoist_live = false, hoist_pass_begun = false; // (HoistBuffer: nothing but one pass's draws since the split)
@@ -89,13 +91,33 @@ VkCommandPool BatchPool() {
     }();
     return pool;
 }
+// A second pool, for the command buffer the executor goes on in when a pass is left to the recorder to end
+// (HandOffPass): the recorder is then still recording into a buffer of the other pool.
+VkCommandPool HandoffPool() {
+    static VkCommandPool pool = [] {
+        auto& vk = Vk();
+        VkCommandPoolCreateInfo ci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+        ci.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT; ci.queueFamilyIndex = vk.queue_family;
+        VkCommandPool made = VK_NULL_HANDLE; VK_CHECK(vkCreateCommandPool(vk.device, &ci, nullptr, &made));
+        return made;
+    }();
+    return pool;
+}
 std::mutex dead_commands_mutex;
 std::vector<VkCommandBuffer> dead_commands;
+std::unordered_set<VkCommandBuffer> handoff_commands; // (dead_commands_mutex) the live buffers of HandoffPool
 void DeadCommand(VkCommandBuffer cmd) { if (cmd) { std::lock_guard lock{dead_commands_mutex}; dead_commands.push_back(cmd); } }
 void FreeDeadCommands() { // (batch lock held, the recorder idle)
-    std::vector<VkCommandBuffer> dead;
-    { std::lock_guard lock{dead_commands_mutex}; dead.swap(dead_commands); }
+    std::vector<VkCommandBuffer> dead, handed;
+    {
+        std::lock_guard lock{dead_commands_mutex}; dead.swap(dead_commands);
+        if (!handoff_commands.empty()) for (size_t i = 0; i < dead.size();) {
+            if (!handoff_commands.erase(dead[i])) { ++i; continue; }
+            handed.push_back(dead[i]); dead[i] = dead.back(); dead.pop_back();
+        }
+    }
     if (!dead.empty()) vkFreeCommandBuffers(Vk().device, BatchPool(), (u32)dead.size(), dead.data());
+    if (!handed.empty()) vkFreeCommandBuffers(Vk().device, HandoffPool(), (u32)handed.size(), handed.data());
 }
 
 void ReapWritebacks() {
@@ -327,12 +349,26 @@ void RecorderLoop() {
     }
 }
 // (batch lock held) Every queued draw is in the command buffer when this returns.
-inline void DrainAsync() {
+inline void DrainAsync(int site = 0) { // (site: for OOT_EXEC_TIMES)
     auto& q = async_queue;
     const u64 h = q.head.load(std::memory_order_relaxed);
+    if (q.tail.load(std::memory_order_acquire) == h) return;
+    static const bool times = std::getenv("OOT_EXEC_TIMES") != nullptr; // (diagnostic: how long threads wait here for the recorder)
+    const auto t0 = times ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    const u64 behind = h - q.tail.load(std::memory_order_acquire);
     while (q.tail.load(std::memory_order_acquire) != h) {
         if (q.sleeping.load(std::memory_order_seq_cst)) KickRecorder(); // (it may sleep on less than a batch)
         CpuRelax();
+    }
+    if (times) {
+        static double sum = 0, by_site[6]{}; static u64 n = 0, items = 0; static auto last = t0;
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        sum += ms; by_site[site] += ms; ++n; items += behind;
+        if (std::chrono::duration<double>(t0 - last).count() >= 5) {
+            RT_LOG("waits for the recorder in 5 s: %llu, %.1f ms in all, %.1f draws behind each; a pass's end %.1f ms, a group's start %.1f, work in a pass %.1f, a draw recorded here %.1f, hoisted work %.1f, other %.1f",
+                   (unsigned long long)n, sum, items * 1.0 / n, by_site[1], by_site[2], by_site[3], by_site[4], by_site[5], by_site[0]);
+            sum = 0; n = items = 0; last = t0; for (auto& x : by_site) x = 0;
+        }
     }
 }
 void PushAsync(const AsyncItem& item) {
@@ -355,7 +391,7 @@ void PushAsync(const AsyncItem& item) {
     if (sync) while (q.tail.load(std::memory_order_acquire) != h + 1) { if (q.sleeping.load(std::memory_order_seq_cst)) KickRecorder(); CpuRelax(); }
 }
 } // namespace
-void WaitAsyncDraws() { std::lock_guard lock{BatchMutex()}; DrainAsync(); }
+void WaitAsyncDraws() { std::lock_guard lock{BatchMutex()}; DrainAsync(2); }
 bool AsyncDrawsEnabled() {
     static const bool on = [] { const char* e = std::getenv("OOT_ASYNC_DRAWS"); if (e) return std::atoi(e) != 0;
         return std::thread::hardware_concurrency() >= 4; }();
@@ -387,9 +423,57 @@ u64 TraceCaller(void*) { return 0; }
 bool BatchTraceOn() { return batch_trace_fd >= 0; }
 void BatchTraceNote(const char* text) { if (batch_trace_fd >= 0 && batch_trace_items.size() < 60000) { std::lock_guard lock{BatchMutex()}; batch_trace_items += ' '; batch_trace_items += text; } }
 
-void EndPassLocked() {
+// OOT_PASS_HANDOFF=<draws> (off unless asked for): a pass that ends while the recorder still has that many of its
+// draws to record is ended by the recorder, and the command buffer with it; the executor goes on in a new command
+// buffer, which is submitted after that one. Otherwise the executor waits here for the recorder: 96 times a frame in
+// the Market, 14 draws behind each time, 1.3 ms a frame (0.35 ms with =4). The new buffer is of the other command pool
+// (a pool is one thread's at a time: BatchPool), so every other use of the pools (opening a batch, a split for
+// hoisted work, submitting) first waits for the recorder as before.
+// Off because it measured nothing where it could be measured (Ryzen 5700X, RTX 4070, 2026-12-23): the Market at half
+// render scale 84.9 fps with it and 84.8 without, and the same with three helper threads instead of seven - the
+// executor has that millisecond to spare there. It ran the Market, Hyrule Field, the castle's approach, Kokiri Forest
+// and the Deku Tree without a fault. Worth measuring where the executor is the limit.
+void AsyncEndPass(VkCommandBuffer cmd, void*, u64) { vkCmdEndRendering(cmd); VK_CHECK(vkEndCommandBuffer(cmd)); }
+u64 handed_until[2]{}; // (per pool: the recorder's queue position after the last buffer of it handed over)
+u64 stat_handoffs = 0;
+bool HandOffPass() {
+    static const u64 least = std::getenv("OOT_PASS_HANDOFF") ? std::strtoull(std::getenv("OOT_PASS_HANDOFF"), nullptr, 10) : 0;
+    auto& q = async_queue;
+    if (!least || batch.pass_end_hook || batch.hoist_live || GpuProfiling() || batch_trace_fd >= 0) return false;
+    if (q.head.load(std::memory_order_relaxed) - q.tail.load(std::memory_order_acquire) < least) return false;
+    const int next = batch.cmd_pool ^ 1;
+    while (q.tail.load(std::memory_order_acquire) < handed_until[next]) { // (that pool's last buffer: nearly always long recorded)
+        if (q.sleeping.load(std::memory_order_seq_cst)) KickRecorder();
+        CpuRelax();
+    }
+    auto& vk = Vk();
+    VkCommandBuffer fresh = VK_NULL_HANDLE;
+    VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    ai.commandPool = next ? HandoffPool() : BatchPool(); ai.commandBufferCount = 1;
+    VK_CHECK(vkAllocateCommandBuffers(vk.device, &ai, &fresh));
+    if (next) { std::lock_guard lock{dead_commands_mutex}; handoff_commands.insert(fresh); }
+    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    VK_CHECK(vkBeginCommandBuffer(fresh, &bi));
+    PushAsync({AsyncEndPass, nullptr, batch.cmd, other_serial});
+    handed_until[batch.cmd_pool] = q.head.load(std::memory_order_relaxed);
+    if (q.sleeping.load(std::memory_order_seq_cst)) KickRecorder(); // (it may sleep on less than a batch of draws)
+    batch.earlier.push_back(batch.cmd);
+    batch.cmd = fresh; batch.cmd_pool = next;
+    ++record_serial; ++other_serial; // (a new command buffer: nothing a draw set on the old one is in effect)
+    ++stat_handoffs;
+    return true;
+}
+
+void EndPassLocked(bool may_hand_off = true) {
     if (!batch.pass_open) return;
-    DrainAsync();
+    if (may_hand_off && HandOffPass()) {
+        batch.pass_open = false;
+        batch.ended_pass_key = batch.pass_key;
+        batch.light_only = true;
+        return;
+    }
+    DrainAsync(1);
     static const bool trace = std::getenv("OOT_PASS_TRACE") != nullptr; // (what ends render passes: callers by offset)
     if (trace) {
         static std::map<std::string, u64> callers; static u64 n = 0;
@@ -416,7 +500,7 @@ void EndPassLocked() {
 bool RecordInPass(const std::function<void(VkCommandBuffer)>& record) {
     std::lock_guard lock{BatchMutex()};
     if (!batch.cmd || !batch.pass_open) return false;
-    DrainAsync();
+    DrainAsync(3);
     record(batch.cmd);
     return true;
 }
@@ -455,10 +539,12 @@ void BeginWork() {
     only_draws_since_full = draw_begin_pending; draw_begin_pending = false; // (a full barrier follows: what comes after it decides)
     if (!batch.cmd) {
         VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        DrainAsync();       // (a pass handed to the recorder: recorded and ended)
         FreeDeadCommands(); // (no batch is open: nothing records)
         ai.commandPool = BatchPool();
         ai.commandBufferCount = 1;
         VK_CHECK(vkAllocateCommandBuffers(vk.device, &ai, &batch.cmd));
+        batch.cmd_pool = 0;
         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         VK_CHECK(vkBeginCommandBuffer(batch.cmd, &bi));
@@ -597,7 +683,7 @@ void PassDraw(const std::vector<u64>& key, const std::function<void(VkCommandBuf
         batch.pass_key = key;
     }
     if (async) PushAsync({async, packet, batch.cmd, other_serial});
-    else { DrainAsync(); draw(batch.cmd); }
+    else { DrainAsync(4); draw(batch.cmd); }
     ++record_serial;
     static const bool tracking = std::getenv("OOT_PASS_HAZARDS") != nullptr;
     if (tracking) { if (access) unsynced.Add(*access); else unsynced.unknown = true; }
@@ -643,6 +729,7 @@ VkCommandBuffer SplitForHoist() {
     auto& vk = Vk();
     if (!batch.cmd || batch.pass_open || GpuProfiling() || !held_clears.empty()) return VK_NULL_HANDLE;
     only_draws_since_full = false; // (a new command buffer: its first pass takes the full barrier)
+    DrainAsync(5); // (a pass handed to the recorder: the pool is its thread's until it has ended it)
     VkCommandBuffer made[2];
     {
         VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
@@ -653,7 +740,7 @@ VkCommandBuffer SplitForHoist() {
     VK_CHECK(vkEndCommandBuffer(batch.cmd));
     batch.earlier.push_back(batch.cmd);
     batch.earlier.push_back(made[0]);
-    batch.hoist = made[0]; batch.cmd = made[1];
+    batch.hoist = made[0]; batch.cmd = made[1]; batch.cmd_pool = 0;
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     VK_CHECK(vkBeginCommandBuffer(batch.hoist, &bi));
@@ -667,7 +754,7 @@ VkCommandBuffer SplitForHoist() {
 VkCommandBuffer HoistBuffer() {
     std::lock_guard lock{BatchMutex()};
     if (!batch.hoist_live || !batch.hoist || GpuProfiling()) return VK_NULL_HANDLE;
-    DrainAsync(); // (the recorder thread records the pass's draws into a buffer of the same command pool: one at a time)
+    DrainAsync(5); // (the recorder thread records the pass's draws into a buffer of the same command pool: one at a time)
     return batch.hoist;
 }
 
@@ -738,6 +825,7 @@ std::atomic<u64> flush_count{0};
 u64 FlushCount() { return flush_count.load(); }
 void ReportDeviceAhead();
 void ReportBatchStats() {
+    if (stat_handoffs) { RT_LOG("passes left to the recorder to end: %.1f a frame", stat_handoffs / 300.0); stat_handoffs = 0; }
     RT_LOG("batch structure per frame: %.1f render passes (%.1f reopened cheaply, %.1f with a fragment-stage barrier), %.1f full barriers (%.1f compute dispatches recorded without one), %.1f other items",
            stat_passes / 300.0, stat_reopens / 300.0, stat_passes_relaxed / 300.0, stat_full_barriers / 300.0, stat_unordered / 300.0, stat_items / 300.0);
     if (stat_clears_held) RT_LOG("clears held for the next pass: %.1f per frame, %.1f of them made in it", stat_clears_held / 300.0, stat_clears_in_pass / 300.0);
@@ -896,7 +984,8 @@ void Submit() {
             callers.clear();
         }
     }
-    EndPassLocked();
+    EndPassLocked(false);
+    DrainAsync(); // (a pass handed to the recorder earlier: recorded and ended before the pools are touched and the buffers submitted)
     InFlight f;
     VkCommandBuffer writeback_cmd = VK_NULL_HANDLE;
     std::vector<std::pair<u64, u64>> pending_pages;

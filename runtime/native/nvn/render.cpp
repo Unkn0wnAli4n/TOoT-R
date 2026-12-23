@@ -155,18 +155,23 @@ bool PredicateOperandsFinal(){
 // report 0): predicates over them are decided on the CPU, even while the write is in flight.
 std::unordered_map<u64,u64> known_reports;
 // What the map holds for the addresses written last (executor only): a report that reads the same as the frame before
-// - nearly all of them, thousands a frame - is then one comparison instead of a walk through the map (0.9 ms a
-// frame in a heavy view). OOT_REPORT_MEMO=1 turns it on.
+// - nearly all of them, thousands a frame - is then one comparison instead of a walk through the map. The game's
+// reports are some 50,000 addresses scattered over half a gigabyte, the same ones frame after frame: with 8192 slots
+// found by the address's low bits 99 in 100 held another address (which is why turning this on had measured
+// nothing), so there are 131,072 of them, found by a hash. The map's stores were 2.4% of the executor thread's time in
+// the Market (2026-12-23). OOT_REPORT_MEMO=0 turns it off.
 struct KnownMemo{u64 address=~0ull,value=0;};
-KnownMemo known_memo[8192];
+constexpr u32 KnownMemoBits=17;
+KnownMemo known_memo[1u<<KnownMemoBits];
+inline KnownMemo& KnownMemoSlot(u64 address){return known_memo[(address>>4)*0x9E3779B97F4A7C15ull>>(64-KnownMemoBits)];}
 inline void SetKnownReport(u64 address,u64 value){
-    static const bool memo=std::getenv("OOT_REPORT_MEMO")!=nullptr; // (off unless asked for: nothing measured)
-    auto& m=known_memo[(address>>3)&8191];
+    static const bool memo=!std::getenv("OOT_REPORT_MEMO")||std::atoi(std::getenv("OOT_REPORT_MEMO"))!=0;
+    auto& m=KnownMemoSlot(address);
     if(memo&&m.address==address&&m.value==value)return;
     known_reports[address]=value;m.address=address;m.value=value;
 }
 inline void EraseKnownReport(u64 address){
-    auto& m=known_memo[(address>>3)&8191];if(m.address==address)m.address=~0ull;
+    auto& m=KnownMemoSlot(address);if(m.address==address)m.address=~0ull;
     known_reports.erase(address);
 }
 bool EvaluatePredicateOnCpu(){
@@ -3481,6 +3486,9 @@ void Dispatch(u32 gx,u32 gy,u32 gz,u64 indirect=0){
     struct Phases{std::chrono::steady_clock::time_point t0=std::chrono::steady_clock::now(),last=t0;double ms[6]{};u64 shader=0;
         void mark(int i){const auto now=std::chrono::steady_clock::now();ms[i]+=std::chrono::duration<double,std::milli>(now-last).count();last=now;}
         ~Phases(){const double total=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
+            {static const bool times=std::getenv("OOT_EXEC_TIMES")!=nullptr; // (diagnostic: where the dispatches' time goes on the executor)
+             if(times){static double sum[7]{};static u64 n=0,at=0;for(int i=0;i<6;++i)sum[i]+=ms[i];sum[6]+=total;++n;
+                if(at!=frame_number&&frame_number%300==0){at=frame_number;RT_LOG("dispatches a frame: %.0f, %.2f ms (shader %.2f, address table %.2f, pipeline %.2f, descriptors %.2f, recording %.2f)",n/300.0,sum[6]/300,sum[0]/300,sum[1]/300,sum[2]/300,sum[3]/300,sum[4]/300);for(auto& x:sum)x=0;n=0;}}}
             if(total>100){static std::atomic<u32> shown{0};if(shown++<30)RT_LOG("slow dispatch of shader %#llx: %.0f ms (shader %.0f, address table %.0f, pipeline %.0f, descriptors %.0f, recording %.0f)",
                 (unsigned long long)shader,total,ms[0],ms[1],ms[2],ms[3],ms[4]);}}} phases;phases.shader=stage.shader->address;
     auto& v=CompileShader(*stage.shader,0,nullptr);auto& vk=Vk();phases.mark(0);

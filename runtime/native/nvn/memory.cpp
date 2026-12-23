@@ -31,6 +31,25 @@
 
 using namespace rt;
 
+#ifndef _WIN32
+// OOT_PROTECT_TIMES=1 (diagnostic): how many page-protection changes a frame and the time the calling threads spend in
+// them (each change that takes access away interrupts every core the game runs on).
+namespace {
+const bool protect_times = std::getenv("OOT_PROTECT_TIMES") != nullptr;
+std::atomic<u64> protect_calls{0}, protect_ns{0}, protect_calls_by[3]{}, protect_ns_by[3]{};
+inline int TimedProtect(void* address, size_t size, int protection) {
+    if (!protect_times) return ::mprotect(address, size, protection);
+    const auto t0 = std::chrono::steady_clock::now();
+    const int result = ::mprotect(address, size, protection);
+    const u64 ns = (u64)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+    const int kind = protection == PROT_NONE ? 0 : protection == PROT_READ ? 1 : 2;
+    protect_calls_by[kind].fetch_add(1, std::memory_order_relaxed); protect_ns_by[kind].fetch_add(ns, std::memory_order_relaxed);
+    return result;
+}
+}
+#define mprotect TimedProtect
+#endif
+
 namespace nvn {
 extern std::atomic<u64> imports_live; // (live shared imports)
 namespace {
@@ -1146,20 +1165,50 @@ bool GuestRegionAround(u64 address, u64* start, u64* end) {
     *start = p->address + mapping->first; *end = *start + mapping->second.size;
     return true;
 }
-BufferRange LookupAddressUncached(u64 address, bool for_gpu = true);
+BufferRange LookupAddressUncached(u64 address, bool for_gpu = true, u64* before = nullptr);
 BufferRange LookupAddress(u64 address) {
-    // Contiguous ranges resolved by this thread, direct-mapped by 4 KiB page; valid until pools or
-    // mappings change.
+    // Contiguous ranges (a pool, or one mapping of a virtual pool) resolved by this thread; valid until pools or
+    // mappings change. Found by the address's 4 KiB page, and failing that in the thread's list of every range it has
+    // resolved, sorted by address: an entry holds its whole range, so an address anywhere in a range seen before is
+    // answered here, without the pools' lock. (Until 2026-12-23 an entry held the range from the address asked about
+    // on, under its page alone, 1024 pages in all: the game has hundreds of pools, and the buffers a compute dispatch
+    // binds sit somewhere else in theirs every frame - 520 lookups a frame in the Market went through the lock and
+    // the trees, 5% of the executor thread's time. OOT_LOOKUP_RANGES=0: as before.)
     struct Cached { u64 generation = 0, lo = 0, hi = 0; BufferRange at_lo; };
     static thread_local Cached cached[1024];
+    static thread_local std::vector<Cached> known; // (sorted by lo; all of one generation)
+    static thread_local u64 known_generation = 0;
+    static const bool ranges = !std::getenv("OOT_LOOKUP_RANGES") || std::atoi(std::getenv("OOT_LOOKUP_RANGES")) != 0;
     const u64 generation = pool_generation.load(std::memory_order_acquire);
     Cached& c = cached[(address >> 12) & 1023];
-    if (c.generation == generation && address >= c.lo && address < c.hi) {
-        const u64 delta = address - c.lo;
-        return {c.at_lo.buffer, c.at_lo.offset + delta, c.at_lo.pool, c.at_lo.cpu_address + delta, c.at_lo.available - delta};
+    const auto at = [address](const Cached& e) {
+        const u64 delta = address - e.lo;
+        return BufferRange{e.at_lo.buffer, e.at_lo.offset + delta, e.at_lo.pool, e.at_lo.cpu_address + delta, e.at_lo.available - delta};
+    };
+    if (c.generation == generation && address >= c.lo && address < c.hi) return at(c);
+    const auto after = [](u64 a, const Cached& e) { return a < e.lo; };
+    if (ranges) {
+        if (known_generation != generation) { known.clear(); known_generation = generation; }
+        const auto next = std::upper_bound(known.begin(), known.end(), address, after);
+        if (next != known.begin() && address < (next - 1)->hi) { c = *(next - 1); return at(c); }
     }
-    const BufferRange found = LookupAddressUncached(address, true);
-    if (found.pool) c = {generation, address, address + found.available, found};
+    u64 before = 0;
+    { static const bool stats = std::getenv("OOT_LOOKUP_STATS") != nullptr; // (diagnostic: lookups this thread's entries did not answer)
+      if (stats) { static thread_local u64 n = 0, first = generation, t0 = 0; ++n;
+          const u64 now = (u64)std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+          if (!t0) t0 = now;
+          if (now - t0 >= 5) { RT_LOG("address lookups past the thread's entries: %llu in 5 s, pool generation +%llu, %zu ranges known", (unsigned long long)n, (unsigned long long)(generation - first), known.size()); n = 0; first = generation; t0 = now; } } }
+    const BufferRange found = LookupAddressUncached(address, true, ranges ? &before : nullptr);
+    // (the generation is read again: a pool brought to the GPU by this very lookup changed it, and the answer is the new one's)
+    const u64 now = ranges ? pool_generation.load(std::memory_order_acquire) : generation;
+    if (found.pool) {
+        c = {now, address - before, address + found.available,
+             {found.buffer, found.offset - before, found.pool, found.cpu_address - before, found.available + before}};
+        if (ranges && now == generation) {
+            const auto next = std::upper_bound(known.begin(), known.end(), c.lo, after);
+            if ((next == known.begin() || (next - 1)->hi <= c.lo) && (next == known.end() || c.hi <= next->lo)) known.insert(next, c);
+        }
+    } else if (ranges) c = {now, address, address + 1, {}}; // (nothing there, an empty slot of a shader's: remembered under its page)
     return found;
 }
 
@@ -1173,7 +1222,8 @@ BufferRange GpuLookupAddress(u64 address) {
     return range;
 }
 
-BufferRange LookupAddressUncached(u64 address, bool for_gpu) {
+// `before` (optional): how far `address` lies into its contiguous range (its pool, or its mapping of a virtual pool).
+BufferRange LookupAddressUncached(u64 address, bool for_gpu, u64* before) {
     std::shared_lock lock{pools_mutex};
     auto it = pools_by_address.upper_bound(address);
     if (it == pools_by_address.begin()) return {};
@@ -1190,7 +1240,8 @@ BufferRange LookupAddressUncached(u64 address, bool for_gpu) {
         available = std::min(available, mapping->second.size - delta);
         offset = mapping->second.physical_offset + delta;
         p = mapping->second.physical.get();
-    }
+        if (before) *before = delta;
+    } else if (before) *before = offset;
     if (for_gpu && !p->buffer && !(p->flags & PoolVirtual)) { // (a small pool's first GPU use: import it now)
         Pool* pool = p;
         lock.unlock();
@@ -1198,7 +1249,7 @@ BufferRange LookupAddressUncached(u64 address, bool for_gpu) {
             std::unique_lock exclusive{pools_mutex};
             if (!pool->buffer) { ImportPool(*pool); table_dirty = true; ++pool_generation; } // (added: see table_changed)
         }
-        return LookupAddressUncached(address, true);
+        return LookupAddressUncached(address, true, before);
     }
     return {GpuBuffer(*p), (p->device_buffer ? 0 : p->buffer_offset) + p->address - p->import_base + offset, p, p->address + offset, available};
 }
@@ -1207,7 +1258,7 @@ BufferRange LookupAddressUncached(u64 address, bool for_gpu) {
 // pool the GPU never binds stays plain memory - on a GPU that keeps pools in its own memory (the Steam Deck) every
 // pool looked up was moved there, the game's gigabytes of texture data with them, and the first area ran the GPU out of
 // memory ("Not enough memory for command submission", 2026-11-16). The range's buffer may be null.
-BufferRange LookupAddressCpu(u64 address) { return LookupAddressUncached(address, false); }
+BufferRange LookupAddressCpu(u64 address) { return LookupAddressUncached(address, false, nullptr); }
 
 void* ResolveAddress(u64 address, u64 size) {
     const auto range = LookupAddress(address);
@@ -1724,6 +1775,13 @@ void ReportPoolStats() {
         (unsigned long long)n, track::pending_wait_ns.exchange(0) / 1e6 / 300.0);
     if (const u64 faults = track::texture_write_faults.exchange(0)) RT_LOG("texture memory: %llu CPU-written pages, %llu re-uploads in 300 frames",
         (unsigned long long)faults, (unsigned long long)cpu_reuploads.exchange(0));
+#ifndef _WIN32
+    if (protect_times) {
+        u64 n[3], ns[3]; for (int i = 0; i < 3; ++i) { n[i] = protect_calls_by[i].exchange(0); ns[i] = protect_ns_by[i].exchange(0); }
+        RT_LOG("page protection changes a frame: %.0f to no access (%.3f ms), %.0f to read-only (%.3f ms), %.0f to writable (%.3f ms)",
+               n[0] / 300.0, ns[0] / 300e6, n[1] / 300.0, ns[1] / 300e6, n[2] / 300.0, ns[2] / 300e6);
+    }
+#endif
     if (!MirrorEnabled()) return;
     if (track::HotPagesOn()) { track::Guard g; RT_LOG("hot pages: %zu left writable, %zu seen", track::hot.size(), track::heat.size()); }
     RT_LOG("device pool copies: %.0f MiB; per frame %.2f MiB uploaded (%.0f regions, %.0f write faults), %.2f MiB written back",
