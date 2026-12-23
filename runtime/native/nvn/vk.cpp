@@ -131,6 +131,9 @@ void PickDevice(VulkanContext& vk) {
                subgroup.supportedStages, subgroup.subgroupSize);
     RT_LOG("Vulkan device: %s (host import alignment %#llx)", vk.properties.deviceName,
            (unsigned long long)vk.host_import_alignment);
+    { VkPhysicalDeviceMemoryProperties mp{}; vkGetPhysicalDeviceMemoryProperties(vk.physical, &mp);
+      u64 local = 0; for (u32 h = 0; h < mp.memoryHeapCount; ++h) if (mp.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) local = std::max<u64>(local, mp.memoryHeaps[h].size);
+      gfx::FirstStartForGpu(vk.properties.deviceName, vk.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, local); }
 }
 
 void CreateDevice(VulkanContext& vk) {

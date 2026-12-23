@@ -87,6 +87,7 @@ uint64_t Generation();
 void Set(const Settings& s); // applies and saves
 Settings PresetValues(int preset);
 void Load();
+void FirstStartForGpu(const char* name, bool integrated, uint64_t local_bytes); // (a start without a settings file: a preset for the card)
 
 // Derived values.
 float LodBias();          // added to the game's sampler LOD bias

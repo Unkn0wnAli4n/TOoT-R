@@ -167,6 +167,7 @@ void Load() {
             s = PresetValues(PresetDeck); s.display_mode = 1;
             Save(Sanitized(s));
             RT_LOG("graphics settings: first start on a Steam Deck: the Steam Deck preset");
+            first_run = false;
         }
     }
     std::lock_guard lock{mutex};
@@ -174,6 +175,24 @@ void Load() {
     generation.fetch_add(1);
     RT_LOG("graphics settings: preset %d, %s profile, cap %d, vsync %d, filtering %d, texture detail %d, texture memory %d",
            current.preset, current.handheld ? "handheld" : "console", current.frame_cap, current.vsync, current.filtering, current.texture_detail, current.texture_memory);
+}
+
+// First start on a PC that is not a Steam Deck (called once the graphics card is known): a card that shares the
+// PC's memory starts on Low, a card of its own with less than 5 GiB on Medium; any other keeps the defaults. The
+// player's own file is never changed: this is only for a start without one.
+// OOT_TEST_FIRST_START=<MiB, or 0 for a shared-memory card> (development): as on such a card, nothing saved.
+void FirstStartForGpu(const char* name, bool integrated, uint64_t local_bytes) {
+    const char* test = std::getenv("OOT_TEST_FIRST_START");
+    if (test) { integrated = std::atoi(test) == 0; local_bytes = (uint64_t)std::atoi(test) << 20; }
+    else if (!first_run) return;
+    first_run = false;
+    const int preset = integrated ? PresetLow : local_bytes < (5ull << 30) ? PresetMedium : -1;
+    if (preset < 0) return;
+    Settings s = PresetValues(preset);
+    if (test) { std::lock_guard lock{mutex}; current = Sanitized(s); generation.fetch_add(1); }
+    else Set(s);
+    RT_LOG("graphics settings: first start on %s (%s, %llu MiB): the %s preset", name, integrated ? "shared memory" : "its own memory",
+           (unsigned long long)(local_bytes >> 20), preset == PresetLow ? "Low" : "Medium");
 }
 
 bool TemporalUpscaler() { return current.upscaler == 1 || current.upscaler == 3 || current.upscaler == 4; }
