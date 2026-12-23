@@ -243,6 +243,8 @@ void ReportCompileTime();
 void ReportPredicateStats();
 
 double frame_worst_ms = 0;
+// (the frame times since the last report, for its 99th percentile: an average says nothing of how even the frames are)
+float frame_times_ms[300]; u32 frame_times_count = 0;
 u32 frames_over_25 = 0, frames_over_50 = 0;
 // The game's thread: window events and frame pacing (the blit follows in queue order).
 std::atomic<u64> graphics_module{0};
@@ -1075,6 +1077,7 @@ void PresentWindowTexture(u64 window, s32 index) {
         const double ms = std::chrono::duration<double, std::milli>(now - previous).count();
         previous = now;
         frame_worst_ms = std::max(frame_worst_ms, ms);
+        if (frame_times_count < 300) frame_times_ms[frame_times_count++] = (float)ms;
         ReportSlowFrame(ms);
         if (ms > 25) ++frames_over_25;
         if (ms > 50) ++frames_over_50;
@@ -1170,8 +1173,15 @@ void PresentWindowTexture(u64 window, s32 index) {
         extern std::atomic<u64> executor_busy_ns;
         const double record_ms = executor_busy_ns.exchange(0) / 300e6;
         cost_gpu = (float)((gpu - last_gpu) / 300e6); cost_record = (float)record_ms; cost_submits = (float)((flushes - last_flushes) / 300.0);
-        RT_LOG("presented %llu frames (%.1f fps, %.1f GPU submissions, %.2f ms GPU busy, %.2f ms waiting, %.2f ms recording per frame; worst %.0f ms, %u over 25 ms, %u over 50 ms)", (unsigned long long)sc.frames,
-               300.0 / seconds, (flushes - last_flushes) / 300.0, (gpu - last_gpu) / 300e6, (wait - last_wait) / 300e6, record_ms, frame_worst_ms, frames_over_25, frames_over_50);
+        // (99 frames in 100 took `p99` or less; `low` is the rate of the slowest hundredth, the "1% low")
+        double p99 = 0, low = 0;
+        if (frame_times_count >= 100) { std::sort(frame_times_ms, frame_times_ms + frame_times_count);
+            p99 = frame_times_ms[(frame_times_count * 99) / 100 - 1];
+            const u32 slow = std::max<u32>(1, frame_times_count / 100); double sum = 0; for (u32 i = 0; i < slow; ++i) sum += frame_times_ms[frame_times_count - 1 - i];
+            low = sum > 0 ? 1000.0 * slow / sum : 0; }
+        frame_times_count = 0;
+        RT_LOG("presented %llu frames (%.1f fps, %.1f GPU submissions, %.2f ms GPU busy, %.2f ms waiting, %.2f ms recording per frame; worst %.0f ms, %u over 25 ms, %u over 50 ms; 99%% within %.1f ms, 1%% low %.1f fps)", (unsigned long long)sc.frames,
+               300.0 / seconds, (flushes - last_flushes) / 300.0, (gpu - last_gpu) / 300e6, (wait - last_wait) / 300e6, record_ms, frame_worst_ms, frames_over_25, frames_over_50, p99, low);
         frame_worst_ms = 0; frames_over_25 = frames_over_50 = 0;
         last_gpu = gpu; last_wait = wait;
         last_report = now;
