@@ -440,7 +440,7 @@ public:
     void Function(const FunctionPlan& plan) {
         labels = std::unordered_set<u64>(plan.labels.begin(), plan.labels.end());
         plan_ = &plan;
-        os << "void " << FnName(m, plan.start) << "(Cpu* c) {\n";
+        os << "void " << FnName(m, plan.start) << "(RT_CPU_OWN c) {\n";
         os << "    u64 next_pc; bool check_bit = false; (void)next_pc; (void)check_bit;\n";
         uses_dispatch = false;
         for (u64 label : plan.labels) {
@@ -469,7 +469,7 @@ public:
         if (m.overrides.count(target)) return "rt_call(c, 0x" + Hex(target) + "ULL);";
         if (m.exported.count(target)) {
             externs.insert("@" + SlotName(m, target));
-            return SlotName(m, target) + "(c);";
+            return "RT_QUIET(" + SlotName(m, target) + ")(c);";
         }
         if (m.start_set.count(target)) {
             externs.insert(FnName(m, target));
@@ -801,7 +801,7 @@ int main(int argc, char** argv) {
     (void)file_count;
     std::ostringstream table;
     table << "#include \"ops.h\"\n";
-    for (u64 s : m.starts) table << "void " << FnName(m, s) << "(Cpu*);\n";
+    for (u64 s : m.starts) table << "void " << FnName(m, s) << "(RT_CPU);\n";
     table << "extern const FunctionEntry " << m.prefix << "_functions[] = {\n";
     for (u64 s : m.starts) table << "    {0x" << Hex(s) << "ULL, " << FnName(m, s) << "},\n";
     table << "};\nextern const size_t " << m.prefix << "_function_count = " << m.starts.size() << ";\n";
@@ -830,7 +830,7 @@ int main(int argc, char** argv) {
         for (const auto& e : ext) {
             if (e == "!setjmp") out << "void** rt_setjmp_frame(Cpu*);\n";
             else if (e[0] == '@') out << "extern GuestFn " << e.substr(1) << ";\n";
-            else out << "void " << e << "(Cpu*);\n";
+            else out << "void " << e << "(RT_CPU);\n";
         }
         out << text.str();
         const std::string path = out_dir + "/" + name + ".cpp";
@@ -867,7 +867,7 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "function %llx: %s\n", (unsigned long long)start, reason.c_str());
             fn.str({});
             fn_externs.clear();
-            fn << "void " << FnName(m, start) << "(Cpu* c) { rt_unreachable(c, 0x" << Hex(start) << "ULL); }\n";
+            fn << "void " << FnName(m, start) << "(RT_CPU c) { rt_unreachable(c, 0x" << Hex(start) << "ULL); }\n";
         }
         if (fn.tellp() > (std::streamoff)BigFunction) {
             flush(m.prefix + "_big_" + std::to_string(big_index++), fn, fn_externs);

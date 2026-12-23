@@ -29,6 +29,16 @@ else()
     # loads into one 16-byte load right after the caller's 8-byte stores (x29/x30 in every prologue)
     # defeats store forwarding.
     target_compile_options(game_code PRIVATE -O2 -w ${ARCH_FLAGS} -fno-strict-aliasing -fno-slp-vectorize)
+    # The game's code may assume that its memory accesses never touch a Cpu (runtime/ops.h, RT_CPU).
+    option(OOT_CPU_MAY_ALIAS "Build the game's code without the promise that guest memory is not CPU state" OFF)
+    target_compile_definitions(game_code PRIVATE RT_GUEST_CODE=1)
+    if(OOT_CPU_MAY_ALIAS)
+        target_compile_definitions(game_code PRIVATE RT_CPU_MAY_ALIAS=1)
+    else()
+        # (the compiler stops asking whether a pointer was kept after 100 uses of it, and a generated function uses
+        # its Cpu pointer thousands of times: with the default the promise changed nothing at all)
+        target_compile_options(game_code PRIVATE "SHELL:-mllvm -capture-tracking-max-uses-to-explore=1000000")
+    endif()
     # Single huge functions: optimization time grows superlinearly, so build them at -O1.
     # Profile-guided optimisation (tools/build_game.py): OOT_PGO=generate counts where the game's time goes
     # (a training build); OOT_PGO=<file.profdata> builds with those counts, so the hot code is laid out and

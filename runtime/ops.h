@@ -61,30 +61,47 @@ struct alignas(16) Cpu {
     void* thread; // runtime thread object
 };
 
+// In the game's code (RT_GUEST_CODE, set by cmake/GameCode.cmake) a function's CPU state is promised to be reached
+// only through its own `c`: the parameter is `restrict`, and nothing it is handed to keeps it (noescape). The
+// game's memory is read and written through addresses that are plain numbers, and without the promise every store
+// to it could have changed any guest register as far as the compiler knew: each register went back to the Cpu
+// struct at once and was read from it again after every store. With it they stay in host registers between calls.
+// It holds because guest addresses are never inside a Cpu, and the runtime touches a thread's Cpu only in calls
+// that are given it. The attribute is part of a function's type but not of its symbol, so the runtime's own
+// definitions stay plain. -DOOT_CPU_MAY_ALIAS=ON (cmake) builds the game's code without the promise.
+#if defined(RT_GUEST_CODE) && !defined(RT_CPU_MAY_ALIAS)
+#define RT_CPU Cpu* __attribute__((noescape))
+#define RT_CPU_OWN Cpu* __restrict __attribute__((noescape))
+#else
+#define RT_CPU Cpu*
+#define RT_CPU_OWN Cpu*
+#endif
 using GuestFn = void (*)(Cpu*);
+using GuestFnQuiet = void (*)(RT_CPU);
+#define RT_QUIET(fn) (reinterpret_cast<GuestFnQuiet>(fn)) // (a call through a table or a slot, which hold plain pointers)
 struct FunctionEntry {
     u64 address;
     GuestFn fn;
 };
 
 // Runtime services (runtime/*.cpp).
-void rt_call(Cpu* c, u64 target);
-[[noreturn]] void rt_unreachable(Cpu* c, u64 function);
-void rt_exception(Cpu* c, u64 pc, u64 exception);
-void rt_svc(Cpu* c, u32 imm);
-void rt_set_fpcr(Cpu* c, u32 value);
+void rt_call(RT_CPU c, u64 target);
+[[noreturn]] void rt_unreachable(RT_CPU c, u64 function);
+void rt_exception(RT_CPU c, u64 pc, u64 exception);
+void rt_svc(RT_CPU c, u32 imm);
+void rt_set_fpcr(RT_CPU c, u32 value);
 u64 rt_cntpct();
 
 #define OP static inline __attribute__((always_inline))
 
 // Indirect calls: each call site remembers the function-table entry of its last target (entries
 // never move, and an entry's function is replaced in place), so a repeated target skips the lookup.
-const FunctionEntry* rt_call_lookup(Cpu* c, u64 target, const FunctionEntry** cache);
+const FunctionEntry* rt_call_lookup(RT_CPU c, u64 target, const FunctionEntry** cache);
 OP void rt_call_cached(Cpu* c, u64 target, const FunctionEntry** cache) {
     const FunctionEntry* e = __atomic_load_n(cache, __ATOMIC_RELAXED);
     if (__builtin_expect(!e || e->address != target, 0)) { e = rt_call_lookup(c, target, cache); if (!e) return; }
     c->pc = target; // lets shared native stubs identify the function that was called
-    e->fn(c);
+    RT_QUIET(e->fn)(c);
 }
 #define rt_call(c, target) do { static const FunctionEntry* rt_call_site_; rt_call_cached((c), (target), &rt_call_site_); } while (0)
 
