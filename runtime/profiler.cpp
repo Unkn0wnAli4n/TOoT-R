@@ -65,12 +65,14 @@ void OnProf(int, siginfo_t*, void* context) {
     }
 }
 
+bool raw_names = false; // (OOT_PROFILE_WALL=g<number>: one guest thread by its own name)
 std::string ThreadName(int tid) {
     char path[64]; std::snprintf(path, sizeof path, "/proc/self/task/%d/comm", tid);
     char name[32] = "?";
     if (FILE* f = std::fopen(path, "r")) { if (std::fgets(name, sizeof name, f)) name[std::strcspn(name, "\n")] = 0; std::fclose(f); }
     std::string n = name;
-    if (n.size() > 2 && n[0] == 'g' && std::isdigit((unsigned char)n[1])) n = "guest"; // (guest threads, by kind)
+    if (raw_names && n[0] == 'g' && n.find('-') != std::string::npos) n = n.substr(0, n.find('-')); // ("g147-<entry>")
+    else if (n.size() > 2 && n[0] == 'g' && std::isdigit((unsigned char)n[1])) n = "guest"; // (guest threads, by kind)
     return n;
 }
 
@@ -151,6 +153,7 @@ void Writer() {
 // OOT_PROFILE_WALL=<thread name>: that thread is sampled in wall-clock time instead (blocked time included:
 // waits show as their callers), from 20 s after the start (when the thread exists).
 void WallTimer(std::string name) {
+    raw_names = name.size() > 1 && name[0] == 'g' && std::isdigit((unsigned char)name[1]);
     const char* delay = std::getenv("OOT_PROFILE_WALL_DELAY"); // (seconds before the thread is picked; default 20)
     std::this_thread::sleep_for(std::chrono::seconds(delay ? std::atoi(delay) : 20));
     int tid = 0;
