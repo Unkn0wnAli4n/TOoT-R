@@ -5042,7 +5042,7 @@ void NextFrame() {
             u32 k=0;while(k<max_level&&(rendered_ms+k*skipped_ms)/(k+1)>17.2)++k;skip_level=k;}
         if(frame_number%300==0){static auto last=now;const double secs=std::chrono::duration<double>(now-last).count();last=now;RT_LOG("frame skip: %.1f game frames/s, level %u (rendered frame %.1f ms, skipped frame %.1f ms), %llu draws/dispatches dropped",300/secs,skip_level,rendered_ms,skipped_ms,(unsigned long long)frame_skip_dropped);frame_skip_dropped=0;}
     }
-    ++frame_number;OcclusionFrame();
+    ++frame_number;OcclusionFrame();TargetsResizedFrame();
     if(frame_number%30==0)PollGpuProfileSwitch();
     frame_skipping=FrameSkipOn()&&skip_level&&frame_number%(skip_level+1)!=0;
     if(frame_number%300==0&&resolve_ticks[1].load()){const u64 ticks=resolve_ticks[0].exchange(0),lists=resolve_ticks[1].exchange(0);

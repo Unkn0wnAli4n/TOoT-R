@@ -89,6 +89,9 @@ bool TextureReadyNow(Texture& t);
 void AdoptCachedImage(Texture& t);
 void ReportImageCache(); // (diagnostics, every 300 frames)
 void TrimImageCache(u64 keep_bytes, bool small_too = true); // releases cached GPU-written images beyond keep_bytes
+VkResult AllocateOutputMemory(VkMemoryAllocateInfo& ai, u32 type_bits, VkDeviceMemory* memory);
+void TargetsResized();
+void TargetsResizedFrame(); // (each frame)
 void RetireTexture(Texture* t); // takes ownership; destruction waits for pending GPU work
 struct TextureCopy;
 std::vector<u8> ReadTexels(Texture& t);

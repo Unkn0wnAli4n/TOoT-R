@@ -29,7 +29,7 @@
 #include "dlss_math.h"   // (third_party/longshot-upscale)
 #include "vk_temporal.h"
 namespace nvn { bool FarShadowSmall(); } // (texture.cpp: under 7 GiB of the card's own video memory, or an integrated GPU)
-namespace nvn { u64 CurrentFrameNumber(); }
+namespace nvn { u64 CurrentFrameNumber(); void TargetsResized(); }
 
 extern "C" {
 extern volatile int oot_fixed_resolution;
@@ -241,39 +241,62 @@ void ScaleLowFloat(Cpu* c, int percent) {
     if (std::isfinite(v)) SetLowFloat(c->v[0], v * (percent / 100.0f));
 }
 
-// ---- widescreen (Aspect Ratio at a shape of its own; read once, at start) ---------------------------------------------
+// ---- widescreen (Aspect Ratio at a shape of its own) ---------------------------------------------
 // The game draws a 2560x1440 picture and a 1920x1080 scene with 16:9 cameras. With a wide ratio the picture keeps its
 // height and takes the ratio's width (narrower than 16:9 too: the Steam Deck's 16:10 draws fewer pixels and has no bars),
 // the scene three quarters of it, and the 16:9 cameras the picture's ratio. The HUD and menus keep their shape: in the
 // middle 16:9 of a wider picture, scaled down to the width of a narrower one. Movies play in the middle 16:9.
 // The sites are from NX2navi's patch list (credited there to Ivan0xFF, MIT) by way of Longshot's nx2/oot_wide.py.
 struct Wide { float ratio = 0, squeeze = 1, margin = 0, qx = 1, qy = 1; u64 out = 0, scene = 0; u32 keep = 0xf; };
-const Wide& WideValues() {
-    static const Wide wide = [] {
-        Wide w; const int choice = gfx::Current().aspect;
-        double r = 0;
-        if (const char* e = std::getenv("OOT_ASPECT")) r = std::atof(e);
-        else if (choice == 2) { oot_ensure_window(); r = gfx::display_ratio.load(); }
-        else if (choice == 3) r = 16.0 / 10.0; else if (choice == 4) r = 43.0 / 18.0; else if (choice == 5) r = 32.0 / 9.0; else if (choice == 6) r = 4.0 / 3.0;
-        const double game = 16.0 / 9.0;
-        // (the Output Resolution row: the picture's height, 1440 as the game ships; OOT_OUTPUT_HEIGHT for a run)
-        const char* he = std::getenv("OOT_OUTPUT_HEIGHT");
-        int height = he && *he ? std::atoi(he) : gfx::Current().output_height;
-        if (height < 720 || height > 4320) height = 1440;
-        const bool own_shape = !(r > 1.2) || (r < game * 1.01 && r > game * 0.99);
-        if (own_shape && height == 1440) return w;
-        if (own_shape) r = game;
-        r = std::min(r, 48.0 / 9.0);
-        unsigned oh = (unsigned)height / 8 * 8, ow = (unsigned)(oh * r / 8 + 0.5) * 8;
-        const unsigned sh = oh * 3 / 4, sw = (unsigned)(ow * 0.75 / 8 + 0.5) * 8;
-        w.out = (u64)oh << 32 | ow; w.scene = (u64)sh << 32 | sw; w.ratio = (float)ow / (float)oh;
-        w.squeeze = (float)std::min(1.0, game / ((double)ow / oh)); w.margin = (1.0f - w.squeeze) / 2.0f;
-        if (w.ratio < game) { w.qx = 1.0f; w.qy = (float)(w.ratio / game); w.keep &= ~2u; } // (narrower: the HUD at the picture's width, its shape kept)
-        else { w.qx = w.squeeze; w.qy = 1.0f; }
-        RT_LOG("widescreen: picture %ux%u, scene %ux%u, camera ratio %.4f, HUD scale %.3f x %.3f", ow, oh, sw, sh, w.ratio, w.qx, w.qy);
-        return w; }();
-    return wide;
+// The picture's textures are made once, at BackingSize: 2160 lines at the display's shape (never narrower than 16:9).
+// Every choice of the two rows is a picture inside them, scaled down where it would not fit, so both change live.
+u64 BackingSize() {
+    static const u64 size = [] {
+        oot_ensure_window();
+        const double r = std::clamp((double)gfx::display_ratio.load(), 16.0 / 9.0, 48.0 / 9.0);
+        const u32 w = (u32)(2160 * r / 8 + 0.5) * 8;
+        RT_LOG("output resolution: the picture's textures are %ux2160", w);
+        return (u64)2160 << 32 | w; }();
+    return size;
 }
+Wide WideCompute() {
+    Wide w; const int choice = gfx::Current().aspect;
+    double r = 0;
+    if (const char* e = std::getenv("OOT_ASPECT")) r = std::atof(e);
+    else if (choice == 2) { oot_ensure_window(); r = gfx::display_ratio.load(); }
+    else if (choice == 3) r = 16.0 / 10.0; else if (choice == 4) r = 43.0 / 18.0; else if (choice == 5) r = 32.0 / 9.0; else if (choice == 6) r = 4.0 / 3.0;
+    const double game = 16.0 / 9.0;
+    static const char* he = std::getenv("OOT_OUTPUT_HEIGHT");
+    double height = he && *he ? std::atoi(he) : gfx::Current().output_height;
+    if (height < 480 || height > 4320) height = 1440;
+    if (!(r > 1.2) || (r < game * 1.01 && r > game * 0.99)) r = game;
+    r = std::min(r, 48.0 / 9.0);
+    const u32 bw = (u32)BackingSize(), bh = (u32)(BackingSize() >> 32);
+    height = std::min({height, (double)bh, bw / r});
+    const u32 oh = (u32)height / 8 * 8, ow = std::min(bw, (u32)(oh * r / 8 + 0.5) * 8);
+    const u32 sh = oh * 3 / 4, sw = (u32)(ow * 0.75 / 8 + 0.5) * 8;
+    w.out = (u64)oh << 32 | ow; w.scene = (u64)sh << 32 | sw;
+    w.ratio = r == game ? (float)game : (float)ow / (float)oh;
+    w.squeeze = (float)std::min(1.0, game / w.ratio); w.margin = (1.0f - w.squeeze) / 2.0f;
+    if (w.ratio < (float)game) { w.qx = 1.0f; w.qy = (float)(w.ratio / game); w.keep &= ~2u; } // (narrower: the HUD at the picture's width)
+    else { w.qx = w.squeeze; w.qy = 1.0f; }
+    RT_LOG("output resolution: picture %ux%u, scene %ux%u, camera ratio %.4f, HUD scale %.3f x %.3f", ow, oh, sw, sh, w.ratio, w.qx, w.qy);
+    return w;
+}
+// (a set of values is never freed: the game's threads read the current one without a lock)
+std::atomic<const Wide*> wide_now{nullptr};
+std::mutex wide_mutex;
+std::vector<float> wide_ratios; // (wide_mutex) every camera ratio used so far
+const Wide& WideValues() {
+    if (const Wide* w = wide_now.load(std::memory_order_acquire)) return *w;
+    std::lock_guard lock{wide_mutex};
+    if (const Wide* w = wide_now.load(std::memory_order_acquire)) return *w;
+    const Wide* w = new Wide(WideCompute());
+    wide_ratios.push_back(w->ratio);
+    wide_now.store(w, std::memory_order_release);
+    return *w;
+}
+std::atomic<u64> renderer_object{0}; // (site 7: its picture size at +0xb68, its scene size at +0xb70)
 // ---- the Output Resolution row (a picture of another height than the game's 1440) ----------------------------------------
 // What has to follow the picture's size, as Longshot found (nx2/oot_patches.py OUT_EDITS, host/nn_applet.c
 // hos_rt_pool_size): the 3D's largest size (above it the game takes a smaller upscale network: 1280 x 720 at 4K), the
@@ -284,7 +307,7 @@ u32 OutW() { const u64 o = WideValues().out; return o ? (u32)o : 2560; }
 u32 OutH() { const u64 o = WideValues().out; return o ? (u32)(o >> 32) : 1440; }
 u64 PoolSize() { // (the render targets' pool for this picture: by its pixels, never under 512 MiB once it is grown)
     constexpr u64 game = 0x13100000;
-    const u64 px = (u64)OutW() * OutH();
+    const u64 px = (u64)(u32)BackingSize() * (BackingSize() >> 32);
     if (px <= 2560ull * 1440) return game;
     static const u64 size = [px] {
         const char* e = std::getenv("OOT_RT_POOL_MB");
@@ -295,8 +318,28 @@ u64 PoolSize() { // (the render targets' pool for this picture: by its pixels, n
     return size;
 }
 u64 PoolGrowth() { return PoolSize() - 0x13100000ull; }
+// Called where the game polls the console's messages, on its own thread. True: the size changed and the game is to be
+// sent through a mode change, at which it takes the sizes up.
+bool OutputRefresh() {
+    static int aspect = -1, height = -1;
+    const gfx::Settings& s = gfx::Current();
+    if (s.aspect == aspect && s.output_height == height) return false;
+    const bool first = aspect < 0;
+    const Wide& now = WideValues();
+    const Wide next = WideCompute();
+    aspect = s.aspect; height = s.output_height;
+    // (the game starts with a picture of the whole texture)
+    if (next.out == (first ? BackingSize() : now.out) && next.ratio == now.ratio) return false;
+    {
+        std::lock_guard lock{wide_mutex};
+        if (std::find(wide_ratios.begin(), wide_ratios.end(), next.ratio) == wide_ratios.end()) wide_ratios.push_back(next.ratio);
+        wide_now.store(new Wide(next), std::memory_order_release);
+    }
+    if (const u64 r = renderer_object.load(std::memory_order_acquire); Readable(r)) { Store<u64>(r + 0xb68, next.out); Store<u64>(r + 0xb70, next.scene); }
+    if (!first) nvn::TargetsResized();
+    return true;
+}
 void OutputSite(Cpu* c, int id) {
-    if (OutH() == 1440 && id != 104 && id != 105) return;
     switch (id) {
     case 101: c->x[24] = (u32)((u64)(u32)c->x[24] * OutW() / 2560); c->x[25] = (u32)((u64)(u32)c->x[25] * OutH() / 1440); break;
     case 102: { const float f = (float)(OutW() * 3 / 4); u32 b; std::memcpy(&b, &f, 4); c->x[8] = b; break; }
@@ -304,8 +347,16 @@ void OutputSite(Cpu* c, int id) {
     case 104: if (PoolGrowth() && Readable(c->x[19]) && Load<u64>(c->x[19] + 1464) == 0x13100000ull) Store<u64>(c->x[19] + 1464, PoolSize()); break;
     case 105: if (const u64 g = PoolGrowth()) { const u64 budget = Readable(c->x[21]) ? Load<u64>(c->x[21] + (c->x[22] << 3)) : 0;
                   if ((budget == 0x34900000ull || budget == 0x348ffe20ull) && c->x[0] > g) c->x[0] -= g; } break;
-    case 106: if (Readable(c->x[20]) && Load<u32>(c->x[20] + 8) == 2560) { Store<u32>(c->x[20] + 8, OutW()); Store<u32>(c->x[20] + 12, OutH()); } break;
+    case 106: if (Readable(c->x[20]) && Load<u32>(c->x[20] + 8) == 2560) { Store<u64>(c->x[20] + 8, BackingSize()); } break;
     }
+}
+// The display size as a mode change sets it: the docked one is the rows' picture.
+void DisplaySize(Cpu* c) {
+    const u32 w = (u32)c->x[21], h = (u32)c->x[22];
+    const u64 limit = c->x[29] - 8;
+    static std::atomic<u32> told{0};
+    if (told.fetch_add(1, std::memory_order_relaxed) < 60) RT_LOG("output resolution: display %ux%u, limit %ux%u, set %ux%u", w, h, Load<u32>(limit), Load<u32>(limit + 4), Load<u32>(c->x[19] + 0x10), Load<u32>(c->x[19] + 0x14));
+    if (w == (u32)BackingSize() && h == (u32)(BackingSize() >> 32)) { c->x[21] = OutW(); c->x[22] = OutH(); }
 }
 void OutputHeap(Cpu* c, u64 target, bool graphics) {
     const u64 g = PoolGrowth();
@@ -315,8 +366,12 @@ void OutputHeap(Cpu* c, u64 target, bool graphics) {
 void WideRatio(Cpu* c, int vreg, int base) { // (a ratio just loaded: 16:9 becomes the picture's; with base, stored back at +0xb0)
     const Wide& w = WideValues();
     if (!(w.ratio > 0)) return;
-    const float d = LowFloat(c->v[vreg]) - 16.0f / 9.0f;
-    if (d > 0.01f || d < -0.01f) return;
+    const float have = LowFloat(c->v[vreg]);
+    const auto near = [have](float r) { return have - r < 0.01f && r - have < 0.01f; };
+    if (!near(16.0f / 9.0f)) { // (or one stored back for an earlier choice of the row)
+        std::lock_guard lock{wide_mutex};
+        if (std::none_of(wide_ratios.begin(), wide_ratios.end(), near)) return;
+    }
     SetLowFloat(c->v[vreg], w.ratio);
     if (base >= 0 && Readable(c->x[base])) Store<float>(c->x[base] + 0xb0, w.ratio);
 }
@@ -935,6 +990,7 @@ bool CompactNotDue() {
 }
 } // namespace highfps
 } // namespace
+bool oot_output_refresh() { return OutputRefresh(); } // (system.cpp)
 
 // ---- the neighbouring map preloaded (site 117) -----------------------------------------------------------------------
 // The game preloads one neighbouring map on a thread of its own: its preload manager's update picks, each frame, among up
@@ -1039,7 +1095,8 @@ extern "C" void oot_site(Cpu* c, int id) {
     case 4: FieldOfView(c); break;
     case 5: ScaleLowFloat(c, gfx::Current().text_speed); TextSize(c->x[19]); break;
     case 40: case 41: case 42: case 43: ScaleLowFloat(c, gfx::Current().camera_speed); break;
-    case 6: case 7: if (const u64 size = WideValues().out) c->x[8] = size; break;
+    case 6: c->x[8] = BackingSize(); break;
+    case 7: renderer_object.store(c->x[19], std::memory_order_release); c->x[8] = BackingSize(); break;
     case 8: if (const u64 size = WideValues().scene) c->x[8] = size; break;
     case 9: WideRatio(c, 0, -1); break;
     case 10: WideRatio(c, 1, 0); break;
@@ -1093,6 +1150,7 @@ extern "C" void oot_site(Cpu* c, int id) {
     case 95: cutscene::LinkSeen(c->x[19]); tools::PlayerUpdate(c, c->x[19]); break;
     case 147: cutscene::Tick(c); break;
     case 148: cutscene::NoteWait(c); break;
+    case 149: DisplaySize(c); break;
     case 96: tools::FlightPose(c, c->x[19], c->x[25]); break;
     case 97: tools::FlightRotation(c, c->x[0], c->x[1]); break;
     case 98: tools::FreeView(c, c->x[20]); break;

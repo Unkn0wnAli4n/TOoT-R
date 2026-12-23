@@ -6,6 +6,7 @@
 
 #include "../../rt.h"
 #include "../graphics_settings.h"
+#include "texture.h"
 #include "hdr_spv.h"
 #include "hdr_pq_spv.h"
 #include "longshot_upscale.h"
@@ -43,7 +44,7 @@ void Ensure(Image& i, VkExtent2D extent, VkFormat format, VkImageUsageFlags usag
     VkMemoryRequirements req; vkGetImageMemoryRequirements(vk.device, i.image, &req);
     VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO}; ai.allocationSize = req.size;
     ai.memoryTypeIndex = FindMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    VK_CHECK(vkAllocateMemory(vk.device, &ai, nullptr, &i.memory)); VK_CHECK(vkBindImageMemory(vk.device, i.image, i.memory, 0));
+    VK_CHECK(AllocateOutputMemory(ai, req.memoryTypeBits, &i.memory)); VK_CHECK(vkBindImageMemory(vk.device, i.image, i.memory, 0));
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO}; vi.image = i.image; vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
     vi.format = format; vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     VK_CHECK(vkCreateImageView(vk.device, &vi, nullptr, &i.view));

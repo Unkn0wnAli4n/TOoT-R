@@ -1,3 +1,4 @@
+#include <execinfo.h>
 #include <shared_mutex>
 #include "../graphics_settings.h"
 // NVN textures: the object keeps the texture builder bytes (so builder getters serve as texture
@@ -281,8 +282,35 @@ void RetireDescriptorImage(Texture& texture) {
     RetireTexture(image);
 }
 }
+// The deleter of a game texture object. Draws resolved ahead and command lists still to run hold plain pointers to it,
+// so the object outlives its last owner by GraveFrames after its last use; its image is retired once the open batch is
+// done. OOT_TEXTURE_GRAVE=<frames>, 0: freed at once.
+namespace {
+std::mutex grave_mutex;
+std::vector<std::pair<Texture*,u64>> grave; // (object, frame it was released at)
+void ReleaseTextureObject(Texture* t) {
+    static const int frames=[]{const char* e=std::getenv("OOT_TEXTURE_GRAVE");return e?std::atoi(e):600;}();
+    if(frames<=0){RetireTexture(t);return;}
+    const u64 now=CurrentFrameNumber();
+    std::vector<Texture*> gone;
+    {
+        std::lock_guard lock{grave_mutex};
+        grave.push_back({t,now});
+        if(grave.size()>=64){
+            size_t kept=0;
+            for(auto& [old,at]:grave){
+                if(std::max(at,old->used_frame)+(u64)frames<now)gone.push_back(old);
+                else grave[kept++]={old,at};
+            }
+            grave.resize(kept);
+        }
+    }
+    AfterBatch([t]{RetireDescriptorImage(*t);});
+    for(Texture* old:gone)RetireTexture(old);
+}
+}
 void InstallTexture(u64 object,Texture* texture) {
-    auto owner=std::shared_ptr<Texture>(texture,RetireTexture);
+    auto owner=std::shared_ptr<Texture>(texture,ReleaseTextureObject);
     std::shared_ptr<Texture> retired;
     {
         std::lock_guard lock{texture_owners_mutex};
@@ -876,7 +904,8 @@ void EnsureImage(Texture& t) {
     std::shared_ptr<Texture> self;if(t.owner_finalized)self=t.weak_from_this().lock();
     if(t.owner_finalized&&!self){
         static std::atomic<u32> told{0};
-        if(told++<5)RT_LOG("texture %#llx used after its last owner released it",(unsigned long long)t.object);
+        if(told++<20)RT_LOG("texture %#llx (%ux%u format %u at %#llx) used after its last owner released it, last used %llu frames ago",(unsigned long long)t.object,
+            t.width,t.height,(u32)t.format,(unsigned long long)t.storage,(unsigned long long)(CurrentFrameNumber()-t.used_frame));
     }
     t.used_frame=CurrentFrameNumber();
     if(!t.image){
@@ -1306,6 +1335,36 @@ void TrimImageCache(u64 keep_bytes, bool small_too) {
     // again, and evicted they come back from guest memory as noise)
     while (!cache_order.empty() && image_cached_bytes - (small_too ? 0 : small_cached_bytes) > keep_bytes) EvictOldest(false);
     while (small_too && !small_order.empty() && image_cached_bytes > keep_bytes) EvictOldest(true);
+}
+void VideoMemoryNow(u64* used, u64* budget); // (vk.cpp)
+// Memory for an image of the presenter's own: what is only kept for speed goes first when the card is full, then memory
+// shared with the system takes it.
+VkResult AllocateOutputMemory(VkMemoryAllocateInfo& ai, u32 type_bits, VkDeviceMemory* memory) {
+    auto& vk = Vk();
+    VkResult r = vkAllocateMemory(vk.device, &ai, nullptr, memory);
+    if (r == VK_SUCCESS) return r;
+    TrimImageCache(0, false); DropSpareImages();
+    vkDeviceWaitIdle(vk.device);
+    r = vkAllocateMemory(vk.device, &ai, nullptr, memory);
+    if (r == VK_SUCCESS) return r;
+    ai.memoryTypeIndex = FindMemoryType(type_bits, 0);
+    r = vkAllocateMemory(vk.device, &ai, nullptr, memory);
+    RT_LOG("presenter image of %llu MiB: the card is full, %s", (unsigned long long)(ai.allocationSize >> 20), r == VK_SUCCESS ? "placed in shared memory" : "no memory at all");
+    return r;
+}
+// The picture's size changed: the old size's targets, kept to be used again, are let go once the game has ended them.
+std::atomic<u64> targets_resized{0};
+void TargetsResized() { targets_resized.store(CurrentFrameNumber() + 1, std::memory_order_relaxed); }
+void TargetsResizedFrame() {
+    const u64 at = targets_resized.load(std::memory_order_relaxed);
+    if (!at) return;
+    const u64 age = CurrentFrameNumber() - at;
+    if (age == 20 || age == 90 || age == 300) {
+        TrimImageCache(256ull << 20, false); DropSpareImages(10);
+        u64 used = 0, budget = 0; VideoMemoryNow(&used, &budget);
+        RT_LOG("picture resized %llu frames ago: %llu of %llu MiB of video memory in use", (unsigned long long)age, (unsigned long long)(used >> 20), (unsigned long long)(budget >> 20));
+    }
+    if (age >= 300 && age < 1ull << 40) { u64 same = at; targets_resized.compare_exchange_strong(same, 0); }
 }
 } // namespace nvn
 namespace nvn {

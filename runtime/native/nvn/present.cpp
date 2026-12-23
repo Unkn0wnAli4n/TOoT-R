@@ -907,6 +907,8 @@ void PresentWindowTexture(u64 window, s32 index) {
     VkExtent2D src_extent{sc.frame->width,sc.frame->height};
     { const s32 cw = window_crop[2].load(std::memory_order_relaxed), ch = window_crop[3].load(std::memory_order_relaxed);
       if (!window_crop[0].load(std::memory_order_relaxed) && !window_crop[1].load(std::memory_order_relaxed) && cw >= 16 && ch >= 16 && (u32)cw <= src_extent.width && (u32)ch <= src_extent.height) src_extent = {(u32)cw, (u32)ch}; }
+    { static VkExtent2D told{};
+      if (src_extent.width != told.width || src_extent.height != told.height) { told = src_extent; RT_LOG("present: the picture is %u x %u of %u x %u", told.width, told.height, sc.frame->width, sc.frame->height); } }
     const VkImage src = sc.frame->image;
     if (src) {
         VkImageBlit blit{};

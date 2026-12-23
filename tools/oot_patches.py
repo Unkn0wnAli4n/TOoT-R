@@ -144,6 +144,7 @@ BLOCK_SITES = (  # (block start, id)
     # instrument's note-wait action's tick after the load of its flags byte (ldrb w8, [x0, #0x18]; x0 the action, its
     # input kind at +0x20). Both places are from other ports of this game for this version.
     (0x3b4bf60, 147), (0x288929c, 148),
+    (0x6505e0, 149),                                    # the display size taken up at a mode change: in w21, w22 (its limit at x29 - 8)
 )
 CALL_SITES = ((0x436910, 30), (0x436da4, 31), (0x436f1c, 32), (0x437098, 33), (0xa7ca9c, 34),
               (0x3b5b440, 35), (0xb523ac, 36),  # the Graphics module heap being made (its size in x0), and the heap made of its rest  # (the call's return address, id)
@@ -183,7 +184,7 @@ FEATURES = (
     ((87, 88), "Damage Taken and Infinite Health"), ((89, 92), "Movement Speed"), ((93, 94), "sound above 60 frames a second"),
     ((95, 98), "the Cheats tab's tools (teleport, flight, free camera, ...)"), ((99, 99), "the Autosave switch"),
     ((101, 106), "Output Resolution"), ((107, 115), "correct game logic above 60 frames a second"),
-    ((116, 116), "texture heap repacking once a second"), ((117, 117), "steady preloading of the next map"), ((131, 146), "Object Detail"), ((147, 148), "Skip Cutscenes"), ((118, 119), "the fixes of two crashes (an invalid resource handle, a full lock-free queue)"), ((120, 122), "correct cloth, companion and camera above 60 frames a second"), ((123, 125), "a smaller far shadow map of the towns on cards under 7 GB"), ((126, 126), "steady character shadow map sizes"), ((127, 127), "the fix of a crash entering the adult Lost Woods"), ((128, 130), "idle job threads waiting for work instead of polling")
+    ((116, 116), "texture heap repacking once a second"), ((117, 117), "steady preloading of the next map"), ((131, 146), "Object Detail"), ((147, 148), "Skip Cutscenes"), ((149, 149), "Output Resolution and Aspect Ratio changing in play"), ((118, 119), "the fixes of two crashes (an invalid resource handle, a full lock-free queue)"), ((120, 122), "correct cloth, companion and camera above 60 frames a second"), ((123, 125), "a smaller far shadow map of the towns on cards under 7 GB"), ((126, 126), "steady character shadow map sizes"), ((127, 127), "the fix of a crash entering the adult Lost Woods"), ((128, 130), "idle job threads waiting for work instead of polling")
 )
 
 

@@ -40,7 +40,11 @@ NATIVE("_ZN2nn2oe15SetCpuBoostModeENS0_12CpuBoostModeE") {}
 // Docked (console, boost) by default; OOT_HANDHELD=1 reports handheld (normal performance).
 // The Quality Profile row can change while the game runs: the game is told as the console tells it when it is taken
 // out of or put into its dock (the two messages TryPopNotificationMessage hands out below), and asks again.
-static bool Handheld() { static const bool env = std::getenv("OOT_HANDHELD") != nullptr; return env || gfx::Current().handheld; }
+// mode_bounce: the picture's size changed. The game takes sizes up only at a change of mode, so it is told the other mode
+// for some polls and then the real one.
+static std::atomic<int> mode_bounce{0};
+static bool Handheld() { static const bool env = std::getenv("OOT_HANDHELD") != nullptr; return (env || gfx::Current().handheld) != (mode_bounce.load(std::memory_order_relaxed) > 0); }
+bool oot_output_refresh(); // (engine_hooks.cpp)
 // OOT_RENDER_SIZE=<w>x<h> (experiment): the renderer's size pair in main's data (main+0x3f08250: 1920x1080 for both
 // modes as shipped), written before the game reads it.
 static void RenderSizeOverride() {
@@ -83,8 +87,10 @@ NATIVE("_ZN2nn2oe25TryPopNotificationMessageEPj") {
     // (nn::oe::MessageOperationModeChanged 30, MessagePerformanceModeChanged 31: one of each after the profile changed)
     static std::mutex m; static int known = -1, queued = 0;
     std::lock_guard lock{m};
+    if (known < 0) { known = Handheld(); Ret(c, 0); return; } // (the first poll: the mode the game started in)
+    if (oot_output_refresh()) mode_bounce.store(30, std::memory_order_relaxed);
+    else if (!queued && mode_bounce.load(std::memory_order_relaxed) > 0) mode_bounce.fetch_sub(1, std::memory_order_relaxed);
     const int now = Handheld();
-    if (known < 0) known = now;
     if (now != known) { known = now; queued = 2; RT_LOG("quality profile: the game is told that the console is now %s", now ? "handheld" : "docked"); }
     if (!queued || !c->x[0]) { Ret(c, 0); return; }
     *Ptr<u32>(c, 0) = queued == 2 ? 30 : 31; --queued;

@@ -127,7 +127,7 @@ const std::vector<Row>& Rows() {
          "The size of the game's window on the desktop.", false, false},
         {"Display", "Display Mode", &S::display_mode, {{"Windowed", 0}, {"Fullscreen", 1}}, "Fullscreen fills the display the window is on.", false, false},
         {"Display", "Aspect Ratio", &S::aspect, {{"16:9 (bars)", 0}, {"16:9 stretched", 1}, {"Display's shape", 2}, {"4:3", 6}, {"16:10", 3}, {"21:9", 4}, {"32:9", 5}},
-         "16:9 is the game's own picture, shown whole with bars or stretched. The other choices make the game draw a picture of that shape: more of the world at the sides on a wide screen, no bars on a 16:10 one such as the Steam Deck's (and fewer pixels to draw). The HUD keeps its shape. These take effect after a restart.", false, true},
+         "16:9 is the game's own picture, shown whole with bars or stretched. The other choices make the game draw a picture of that shape: more of the world at the sides on a wide screen, no bars on a 16:10 one such as the Steam Deck's (and fewer pixels to draw). The HUD keeps its shape. These take effect after a restart.", false, false},
         {"Display", "HUD Placement", &S::hud_edges, {{"Centred (16:9)", 0}, {"Screen edges", 1}},
          "On a picture wider than 16:9: whether hearts, buttons and the minimap sit at the screen's edges or stay where a 16:9 screen has them. Menus stay in the middle.", false, false},
         {"Display", "Window Scaling Filter", &S::upscaling, {{"Linear", 0}, {"Catmull-Rom", 1}, {"Lanczos", 2}, {"FSR 1", 3}}, "Only matters when the window is not the picture's own size (2560 x 1440): the filter that stretches or shrinks the finished picture to fit it. Not the Upscaler, which builds the picture from the 3D scene.", false, false},
@@ -147,8 +147,8 @@ const std::vector<Row>& Rows() {
         {"Display", "FPS Counter Position", &S::fps_corner, {{"Top Left", 0}, {"Top Right", 1}, {"Bottom Left", 2}, {"Bottom Right", 3}}, "The corner the FPS counter sits in.", false, false},
 
         {"Resolution and anti-aliasing", "Quality Profile", &S::handheld, {{"Console", 0}, {"Handheld", 1}}, "Handheld is the game's own lower-detail profile, as the console uses undocked. Changes while you play: the game is told as the console tells it when it leaves its dock.", true, false},
-        {"Resolution and anti-aliasing", "Output Resolution", &S::output_height, {{"1080p", 1080}, {"1440p (game's own)", 0}, {"1800p", 1800}, {"4K (2160p)", 2160}},
-         "The size of the picture the game draws, before it is fitted to the window. 4K is sharper on a 4K display and costs the GPU about twice as much as 1440p; 1080p costs about half. The 3D scene follows it (Render Resolution is a share of this size). Takes effect after a restart.", true, true},
+        {"Resolution and anti-aliasing", "Output Resolution", &S::output_height, {{"480p", 480}, {"540p", 540}, {"720p", 720}, {"900p", 900}, {"1080p", 1080}, {"1440p (game's own)", 0}, {"1800p", 1800}, {"4K (2160p)", 2160}},
+         "The size of the picture the game draws, before it is fitted to the window. 4K is sharper on a 4K display and costs the GPU about twice as much as 1440p; 1080p costs about half. The 3D scene follows it (Render Resolution is a share of this size).", true, false},
         {"Resolution and anti-aliasing", "Upscaler", &S::upscaler, {{"Game's own (neural)", 0}, {"NVIDIA DLSS", 1}, {"AMD FSR 3.1", 3}, {"AMD FSR 4", 4}, {"None (plain stretch)", 6}, {"None + FXAA", 7}},
          "What makes the full picture from the 3D scene, and smooths its edges. Game's own is the game's neural network. NVIDIA DLSS needs an RTX card and an installation with NVIDIA DLSS added; AMD FSR 3.1 runs on any GPU; AMD FSR 4 needs AMD's FSR 4 library for Vulkan on this PC. None leaves the network out for the fastest picture, with jagged edges, or with the fast FXAA filter. Where the chosen one cannot run, the game's own is used. Render Resolution at 100% turns DLSS into DLAA.", false, false},
         {"Resolution and anti-aliasing", "DLSS Model", &S::dlss_model, {{"Transformer (K)", 0}, {"Transformer 2 (M)", 1}, {"Transformer 2 (L)", 2}, {"NVIDIA default", 3}},
@@ -230,7 +230,7 @@ void Change(int r, int index) { // (the row's choice `index`)
     } else {
         s.*row.member = value;
         if (row.quality) s.preset = gfx::PresetCustom;
-        if (row.restart && !(row.member == &gfx::Settings::aspect && value < 2 && gfx::Current().aspect < 2)) restart_notice = true;
+        if (row.restart) restart_notice = true;
     }
     gfx::Set(s);
 }
