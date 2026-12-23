@@ -1,4 +1,4 @@
-// nn::audio: the audio renderer (audio_hookshot.inc: the game's sound graph mixed in software
+// nn::audio: the audio renderer (audio_renderer.inc: the game's sound graph mixed in software
 // and played through SDL3), with a small compatibility layer for this runtime, plus the device-side
 // calls it does not cover. OOT_AUDIO=0 (or HOS_AUDIO=0): silence; HOS_AUDIO_DUMP=<file.wav>.
 #include <atomic>
@@ -21,7 +21,7 @@
 using namespace rt;
 
 namespace {
-// ---- what audio_hookshot.inc expects from its host -----------------------------------------------
+// ---- what audio_renderer.inc expects from its host -----------------------------------------------
 using Ctx = Cpu;
 #define ARG(n) (c->x[n])
 #define RET(v) (c->x[0] = (uint64_t)(v))
@@ -67,7 +67,7 @@ void AudioStubLog(const char* name) {
 static int master_volume_percent() { const bool behind = !gfx::window_focused.load(std::memory_order_relaxed); return (gfx::Current().mute_background || gfx::Current().pause_background) && behind ? 0 : gfx::pause_toggled.load(std::memory_order_relaxed) ? 0 : gfx::Current().volume; } // (the settings window's Volume; used by output_frame)
 
 static int oot_audio_device_choice() { return gfx::Current().audio_device; }
-#include "audio_hookshot.inc"
+#include "audio_renderer.inc"
 #include "audio_effects.inc" // (this project's: Reverb, Delay, biquad filters)
 #include "audio_stubs.inc"
 

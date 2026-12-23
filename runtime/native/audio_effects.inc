@@ -1,4 +1,4 @@
-// nn::audio effects, this project's own (included by audio.cpp after the mixer, audio_hookshot.inc, whose mixes,
+// nn::audio effects, this project's own (included by audio.cpp after the mixer, audio_renderer.inc, whose mixes,
 // voices and splitters they work on):
 //   - Reverb (ReverbType): a pre-delay, early reflections by room kind, and a four-line feedback network for the
 //     tail, its length, brightness and density from the game's parameters;

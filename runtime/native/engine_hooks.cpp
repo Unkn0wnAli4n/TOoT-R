@@ -181,12 +181,14 @@ void Tick(Cpu* c) {
 } // namespace cutscene
 
 void ScaleApply(Cpu* c) {
-    if (!oot_fixed_resolution) return;
     const u64 module = c->x[20];
     if (!Readable(module)) return;
+    // The scene is drawn at a share of (display lines, +0xe58) / (the largest picture's lines, +0xe50) of its targets. The
+    // targets here have the display's size, not the largest picture's: the two are the same, as in the game's own setup.
+    if (const float lines = Load<float>(module + 0xe58); lines > 0 && Load<float>(module + 0xe50) != lines) { Store<float>(module + 0xe50, lines); c->x[8] |= 8; }
+    if (!oot_fixed_resolution) return;
     float want; const unsigned bits = oot_fixed_scale_bits; std::memcpy(&want, &bits, 4);
-    const float now = Load<float>(module + 0xe5c), e50 = Load<float>(module + 0xe50), e58 = Load<float>(module + 0xe58);
-    const float d = now - (e50 != 0 ? want * e58 / e50 : want);
+    const float d = Load<float>(module + 0xe5c) - want;
     if (d > 1e-4f || d < -1e-4f) c->x[8] |= 8;
 }
 
@@ -291,7 +293,6 @@ const Wide& WideValues() {
     wide_now.store(w, std::memory_order_release);
     return *w;
 }
-std::atomic<u64> renderer_object{0}; // (site 7: its picture size at +0xb68, its scene size at +0xb70)
 // ---- the Output Resolution row (a picture of another height than the game's 1440) ----------------------------------------
 // What has to follow the picture's size: the 3D's largest size (above it the game takes a smaller upscale network: 1280 x 720 at 4K), the
 // render targets' pool (0x13100000 bytes, sized for 2560 x 1440: a 4K picture ran out of it and the next target came
@@ -329,7 +330,6 @@ bool OutputRefresh() {
         if (std::find(wide_ratios.begin(), wide_ratios.end(), next.ratio) == wide_ratios.end()) wide_ratios.push_back(next.ratio);
         wide_now.store(new Wide(next), std::memory_order_release);
     }
-    if (const u64 r = renderer_object.load(std::memory_order_acquire); Readable(r)) { Store<u64>(r + 0xb68, next.out); Store<u64>(r + 0xb70, next.scene); }
     if (!first) nvn::TargetsResized();
     return true;
 }
@@ -1082,7 +1082,7 @@ extern "C" void oot_site(Cpu* c, int id) {
     case 5: ScaleLowFloat(c, gfx::Current().text_speed); TextSize(c->x[19]); break;
     case 40: case 41: case 42: case 43: ScaleLowFloat(c, gfx::Current().camera_speed); break;
     case 6: c->x[8] = BackingSize(); break;
-    case 7: renderer_object.store(c->x[19], std::memory_order_release); c->x[8] = BackingSize(); break;
+    case 7: c->x[8] = BackingSize(); break;
     case 8: if (const u64 size = WideValues().scene) c->x[8] = size; break;
     case 9: WideRatio(c, 0, -1); break;
     case 10: WideRatio(c, 1, 0); break;

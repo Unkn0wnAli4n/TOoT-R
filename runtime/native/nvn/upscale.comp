@@ -1,58 +1,59 @@
 #version 450
-// From Hookshot (github.com/NotRexed/Hookshot, gpu/vk/shaders/fg_scale.comp, GPL-3.0-or-later): the game's frame
-// to the window's size, Catmull-Rom or Lanczos 2, then a contrast-limited sharpen (no halos).
+// The picture resized to the target's size: bilinear, or a separable four-tap kernel (Catmull-Rom, Lanczos 2), then an
+// optional sharpen. Compiled into upscale_spv.h (glslc -O).
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform sampler2D src;
-layout(binding = 1) uniform writeonly image2D dst; // (no format: the window's RGBA8 and the game's own float targets, render.cpp's stand-in)
-layout(push_constant) uniform P { int mode; float sharp; int decode; } pc; // (decode 1: the result from sRGB encoding to linear values)
-const float PI = 3.14159265;
-float lanczos2(float x) {
-    x = abs(x);
-    if (x < 1e-4) return 1.0;
-    if (x >= 2.0) return 0.0;
-    const float p = PI * x;
-    return 2.0 * sin(p) * sin(p * 0.5) / (p * p);
+layout(binding = 1) uniform writeonly image2D dst; // (no format: the window's RGBA8 and the game's float targets)
+layout(push_constant) uniform Push { int kernel; float sharpen; int linear_out; } push;
+
+const int CatmullRom = 1, Lanczos = 2;
+
+// The weights of the texels at -1, 0, 1 and 2 around a point t past texel 0 (they add up to 1).
+vec4 CubicWeights(float t) {
+    const float t2 = t * t, t3 = t2 * t;
+    return 0.5 * vec4(2.0 * t2 - t3 - t, 3.0 * t3 - 5.0 * t2 + 2.0, 4.0 * t2 - 3.0 * t3 + t, t3 - t2);
 }
-float catmull(float x) {
-    x = abs(x);
-    if (x < 1.0) return 1.5 * x * x * x - 2.5 * x * x + 1.0;
-    if (x < 2.0) return -0.5 * x * x * x + 2.5 * x * x - 4.0 * x + 2.0;
-    return 0.0;
+vec4 LanczosWeights(float t) {
+    const float Pi = 3.14159265;
+    const vec4 x = max(abs(vec4(t + 1.0, t, 1.0 - t, 2.0 - t)), vec4(1e-4)) * Pi;
+    const vec4 w = 2.0 * sin(x) * sin(0.5 * x) / (x * x);
+    return w / dot(w, vec4(1.0));
 }
-vec3 filtered(vec2 uv) {
-    if (pc.mode == 0) return textureLod(src, uv, 0.0).rgb;
-    const vec2 size = vec2(textureSize(src, 0));
-    const vec2 p = uv * size - 0.5;
-    const ivec2 b = ivec2(floor(p));
-    const vec2 f = p - vec2(b);
+
+// One axis: three reads stand for the four texels, the middle two (never negative) being one bilinear read between them.
+struct Taps { vec3 at, weight; };
+Taps AxisTaps(float position, float size) {
+    const float texel = floor(position - 0.5), t = position - 0.5 - texel;
+    const vec4 w = push.kernel == Lanczos ? LanczosWeights(t) : CubicWeights(t);
+    const float middle = w.y + w.z;
+    return Taps((texel + 0.5 + vec3(-1.0, w.z / middle, 2.0)) / size, vec3(w.x, middle, w.w));
+}
+vec3 Resize(vec2 uv, vec2 size) {
+    if (push.kernel != CatmullRom && push.kernel != Lanczos) return textureLod(src, uv, 0.0).rgb;
+    const Taps x = AxisTaps(uv.x * size.x, size.x), y = AxisTaps(uv.y * size.y, size.y);
     vec3 sum = vec3(0.0);
-    float weight = 0.0;
-    for (int y = -1; y <= 2; y++)
-        for (int x = -1; x <= 2; x++) {
-            const vec2 d = vec2(x, y) - f;
-            const float w = pc.mode == 2 ? lanczos2(d.x) * lanczos2(d.y) : catmull(d.x) * catmull(d.y);
-            sum += w * texelFetch(src, clamp(b + ivec2(x, y), ivec2(0), ivec2(size) - 1), 0).rgb;
-            weight += w;
-        }
-    return sum / weight;
+    for (int j = 0; j < 3; ++j)
+        for (int i = 0; i < 3; ++i) sum += x.weight[i] * y.weight[j] * textureLod(src, vec2(x.at[i], y.at[j]), 0.0).rgb;
+    return max(sum, vec3(0.0));
 }
+// Away from the mean of the four neighbours a source texel off, held between the darkest and brightest of what is there.
+vec3 Sharpen(vec3 colour, vec2 uv, vec2 size) {
+    const vec2 d = 1.0 / size;
+    const vec3 l = textureLod(src, uv - vec2(d.x, 0.0), 0.0).rgb, r = textureLod(src, uv + vec2(d.x, 0.0), 0.0).rgb;
+    const vec3 u = textureLod(src, uv - vec2(0.0, d.y), 0.0).rgb, b = textureLod(src, uv + vec2(0.0, d.y), 0.0).rgb;
+    const vec3 low = min(colour, min(min(l, r), min(u, b))), high = max(colour, max(max(l, r), max(u, b)));
+    return clamp(colour + push.sharpen * (colour - 0.25 * (l + r + u + b)), low, high);
+}
+vec3 SrgbToLinear(vec3 c) {
+    return mix(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, lessThanEqual(c, vec3(0.04045)));
+}
+
 void main() {
-    const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
-    const ivec2 d = imageSize(dst);
-    if (any(greaterThanEqual(g, d))) return;
-    const vec2 uv = (vec2(g) + 0.5) / vec2(d);
-    vec3 c = filtered(uv);
-    if (pc.sharp > 0.0) {
-        const vec2 e = 1.0 / vec2(d);
-        const vec3 n = textureLod(src, uv + vec2(0.0, -e.y), 0.0).rgb, s = textureLod(src, uv + vec2(0.0, e.y), 0.0).rgb;
-        const vec3 w = textureLod(src, uv + vec2(-e.x, 0.0), 0.0).rgb, r = textureLod(src, uv + vec2(e.x, 0.0), 0.0).rgb;
-        const vec3 lo = min(min(min(n, s), min(w, r)), c), hi = max(max(max(n, s), max(w, r)), c);
-        // (up to 100%: never past the neighbourhood's range, so no halos. Above it the limit is let out by the excess,
-        // a share of that range: the stronger setting for the soft picture of a temporal upscaler)
-        const vec3 slack = (hi - lo) * max(pc.sharp - 1.0, 0.0) * 0.5;
-        c = clamp(c + pc.sharp * 1.5 * (c - (n + s + w + r) * 0.25), lo - slack, hi + slack);
-    }
-    if (pc.decode == 2) c = c * c; // (the game's scene as its upscaling network takes it: square roots of the linear values)
-    if (pc.decode == 1) c = mix(c / 12.92, pow((max(c, vec3(0.0)) + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c));
-    imageStore(dst, g, vec4(c, 1.0));
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy), extent = imageSize(dst);
+    if (any(greaterThanEqual(pixel, extent))) return;
+    const vec2 uv = (vec2(pixel) + 0.5) / vec2(extent), size = vec2(textureSize(src, 0));
+    vec3 colour = Resize(uv, size);
+    if (push.sharpen > 0.0) colour = Sharpen(colour, uv, size);
+    if (push.linear_out != 0) colour = SrgbToLinear(colour);
+    imageStore(dst, pixel, vec4(colour, 1.0));
 }

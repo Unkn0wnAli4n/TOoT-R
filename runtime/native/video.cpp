@@ -1,4 +1,4 @@
-// nn::codec's hardware video decoders on FFmpeg (video_hookshot.inc): the game's movie library
+// nn::codec's hardware video decoders on FFmpeg (video_decoder.inc): the game's movie library
 // (subsdk0 movie:: over the SDK's nn::movie) runs as recompiled code and decodes through these. AV1 (the game's
 // movies) uses libdav1d. HOS_VIDEO_LOG=1: submissions and acquisitions.
 #include <atomic>
@@ -74,7 +74,7 @@ void mf_av1_flush(void*) {}
 void mf_av1_close(void*) {}
 } // namespace
 
-#include "video_hookshot.inc"
+#include "video_decoder.inc"
 
 // ---- nn::syncpt::sdk : GPU sync points and their events. The SDK and the game's
 // movie library import them from a system library the image does not carry (their calls went to address 0). GPU
