@@ -287,26 +287,23 @@ void RetireDescriptorImage(Texture& texture) {
 // done. OOT_TEXTURE_GRAVE=<frames>, 0: freed at once.
 namespace {
 std::mutex grave_mutex;
-std::vector<std::pair<Texture*,u64>> grave; // (object, frame it was released at)
+std::deque<std::pair<Texture*,u64>> grave; // (object, frame it was released at; oldest first)
 void ReleaseTextureObject(Texture* t) {
-    static const int frames=[]{const char* e=std::getenv("OOT_TEXTURE_GRAVE");return e?std::atoi(e):600;}();
+    static const int frames=[]{const char* e=std::getenv("OOT_TEXTURE_GRAVE");return e?std::atoi(e):30;}();
     if(frames<=0){RetireTexture(t);return;}
     const u64 now=CurrentFrameNumber();
-    std::vector<Texture*> gone;
+    Texture* gone[4];u32 count=0;
     {
         std::lock_guard lock{grave_mutex};
         grave.push_back({t,now});
-        if(grave.size()>=64){
-            size_t kept=0;
-            for(auto& [old,at]:grave){
-                if(std::max(at,old->used_frame)+(u64)frames<now)gone.push_back(old);
-                else grave[kept++]={old,at};
-            }
-            grave.resize(kept);
+        while(count<4&&grave.front().second+(u64)frames<now){
+            Texture* old=grave.front().first;grave.pop_front();
+            if(old->used_frame+(u64)frames<now)gone[count++]=old;
+            else grave.push_back({old,now});
         }
     }
-    AfterBatch([t]{RetireDescriptorImage(*t);});
-    for(Texture* old:gone)RetireTexture(old);
+    if(t->image)AfterBatch([t]{RetireDescriptorImage(*t);}); // (Finalize has usually taken it already)
+    for(u32 i=0;i<count;++i)RetireTexture(gone[i]);
 }
 }
 void InstallTexture(u64 object,Texture* texture) {
