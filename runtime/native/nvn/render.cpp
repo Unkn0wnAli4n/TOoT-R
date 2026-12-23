@@ -4,6 +4,7 @@
 // NVN state and synchronous Vulkan execution. Keep submissions ordered while the
 // first renderer is brought up; caches avoid rebuilding unchanged pipelines.
 #include <unordered_set>
+#include <x86intrin.h>
 #include <filesystem>
 #include <algorithm>
 #include <cmath>
@@ -2619,6 +2620,13 @@ static_assert(DrawPacketRing>=2*AsyncDrawQueue);
 // only recording touches is read). `other_serial`: OtherWorkSerial() where the draw stands in the recording order.
 void RecordDrawPacket(VkCommandBuffer cmd,void* packet,u64 other_serial){
     const DrawPacket& p=*static_cast<const DrawPacket*>(packet);auto& vk=Vk();
+    static const bool xt=std::getenv("OOT_EXEC_TIMES")!=nullptr; // (diagnostic: what recording the draws costs, by part; 3.4 GHz counter assumed)
+    struct XT{bool on;u64 t0;const DrawPacket& p;u64 mid[4]{};
+        ~XT(){if(!on)return;static std::atomic<u64> c[8];static std::atomic<u64> at{0};const u64 t1=__rdtsc();
+            c[0]+=t1-t0;++c[1];c[2]+=mid[0]-t0;c[3]+=mid[1]-mid[0];c[4]+=mid[2]-mid[1];c[5]+=t1-mid[2];c[6]+=p.push?p.write_count:0;c[7]+=p.predicate!=~0u;
+            const u64 f=frame_number;if(f%300==0&&at.exchange(f)!=f){const double k=1.0/(3.4e6*300);
+                RT_LOG("draws recorded a frame: %.0f in %.2f ms; pipeline+push constants %.2f, descriptors %.2f (%.1f writes a draw), state+vertex buffers %.2f, draw+queries %.2f; %.0f conditional",c[1]/300.0,c[0]*k,c[2]*k,c[3]*k,(double)c[6]/std::max<u64>(1,c[1]),c[4]*k,c[5]*k,c[7]/300.0);
+                for(auto& v:c)v=0;}}}xtm{xt,xt?__rdtsc():0,p};
     // State already set on this command buffer by the previous draw is not set again (unless
     // other work was recorded in between). OOT_NO_DRAW_STATE_CACHE=1 sets everything per draw.
     static const bool no_cache=std::getenv("OOT_NO_DRAW_STATE_CACHE")!=nullptr;
@@ -2629,8 +2637,10 @@ void RecordDrawPacket(VkCommandBuffer cmd,void* packet,u64 other_serial){
     if(cache.pipeline!=p.pipeline){vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,p.pipeline);cache.pipeline=p.pipeline;}
     if(cache.layout!=p.layout){ // (push constants are the same for every draw; set again for a new layout)
         float push[32];FillPushConstants(push);vkCmdPushConstants(cmd,p.layout,VK_SHADER_STAGE_ALL,0,sizeof push,push);cache.layout=p.layout;cache.set=VK_NULL_HANDLE;}
+    if(xt)xtm.mid[0]=__rdtsc();
     if(p.push){if(p.write_count)vk.push_descriptor_set(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,p.layout,0,p.write_count,p.write_data);cache.set=VK_NULL_HANDLE;}
     else if(cache.set!=p.set){vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,p.layout,0,1,&p.set,0,nullptr);cache.set=p.set;}
+    if(xt)xtm.mid[1]=__rdtsc();
     if(!cache.valid||std::memcmp(&p.viewport,&cache.viewport,sizeof p.viewport)){vkCmdSetViewport(cmd,0,1,&p.viewport);cache.viewport=p.viewport;}
     if(!cache.valid||std::memcmp(&p.scissor,&cache.scissor,sizeof p.scissor)){vkCmdSetScissor(cmd,0,1,&p.scissor);cache.scissor=p.scissor;}
     if(!cache.valid||std::memcmp(p.blend,cache.blend,sizeof cache.blend)){vkCmdSetBlendConstants(cmd,p.blend);std::memcpy(cache.blend,p.blend,sizeof cache.blend);}
@@ -2641,6 +2651,7 @@ void RecordDrawPacket(VkCommandBuffer cmd,void* packet,u64 other_serial){
     for(u32 i=0;i<16;++i)if(p.stream_mask>>i&1){
         if(!cache.valid||cache.vb[i]!=p.vb[i]||cache.vo[i]!=p.vo[i]){vkCmdBindVertexBuffers(cmd,i,1,&p.vb[i],&p.vo[i]);cache.vb[i]=p.vb[i];cache.vo[i]=p.vo[i];}}
     cache.valid=true;cache.serial=other_serial;
+    if(xt)xtm.mid[2]=__rdtsc();
     // DrawElements*(mode, index type, count, index buffer[, base vertex[, base instance, instances]])
     const auto* x=p.x;const Op op=(Op)p.op;
     // (OOT_MESH_PREDICATES=0: draws of mesh shader stages are not made conditional - they are drawn whether or not the
@@ -4549,13 +4560,22 @@ bool CommitSegment(SegmentOutput& out,const CommandList& list,size_t end,const s
             if(!DrawEnabled()){++stats.skipped;continue;}
             pk.predicate=draw_predicate;pk.inverted=draw_inverted;draw_predicate=~0u;
         }
+        static const bool xt=std::getenv("OOT_PARALLEL_TIMES")!=nullptr;static u64 xc[6]{},xn[3]{},xat=0;u64 x0=xt?__rdtsc():0,x1; // (diagnostic: a resolved draw's commit, by part)
         if(!pk.mesh)LsNoteDraw(pk.colors[0],pk.depth_target,pk.extent,pk.ls_camera,pk.ls_camera_size);
         if(pk.ls_skinned)LsNoteSkinned(pk.ls_skin,pk.depth_target,pk.extent);
         if(gpu_counters.ready&&samples.enabled)EnsureCounterRings();
+        if(xt){x1=__rdtsc();xc[0]+=x1-x0;x0=x1;}
         for(Texture* t:pk.to_general){EnsureUploaded(*t);if(t->layout!=VK_IMAGE_LAYOUT_GENERAL)Immediate([&](VkCommandBuffer cmd){Transition(cmd,*t,VK_IMAGE_LAYOUT_GENERAL);});}
-        if(pk.set_pipeline)pk.set=WriteBatchSet(*pk.set_pipeline,pk.writes);
+        if(xt){x1=__rdtsc();xc[1]+=x1-x0;x0=x1;xn[1]+=pk.to_general.size();}
+        if(pk.set_pipeline){pk.set=WriteBatchSet(*pk.set_pipeline,pk.writes);++xn[0];}
+        if(xt){x1=__rdtsc();xc[2]+=x1-x0;x0=x1;}
         CommitResolvedDraw(pk);++stats.draws;
-        if(pk.end_pass_after)EndPass(); // (it writes a storage image: later work must see that)
+        if(xt){x1=__rdtsc();xc[3]+=x1-x0;x0=x1;}
+        if(pk.end_pass_after){EndPass();++xn[2];} // (it writes a storage image: later work must see that)
+        if(xt){x1=__rdtsc();xc[4]+=x1-x0;++xc[5];
+            if(xat!=frame_number&&frame_number%300==0){xat=frame_number;const double k=1.0/(3.4e6*300); // (3.4 GHz TSC)
+                RT_LOG("resolved draws committed a frame: %.0f; notes %.2f ms, to-general %.2f ms (%.0f textures), sets %.2f ms (%.0f), commit %.2f ms, end-pass-after %.2f ms (%.0f)",xc[5]/300.0,xc[0]*k,xc[1]*k,xn[1]/300.0,xc[2]*k,xn[0]/300.0,xc[3]*k,xc[4]*k,xn[2]/300.0);
+                for(auto& v:xc)v=0;for(auto& v:xn)v=0;}}
     }
     if(out.bail==~size_t{0})return true;
     // The rest of the segment runs the usual way, from the state the command that needed the executor starts with.

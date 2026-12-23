@@ -35,7 +35,7 @@ namespace {
 
 struct Batch {
     VkCommandBuffer cmd = VK_NULL_HANDLE;
-    int cmd_pool = 0; // (0: cmd is of BatchPool, 1: of HandoffPool)
+    int cmd_pool = 0; // (which of CommandPoolAt cmd is of; 0: BatchPool)
     std::vector<VkCommandBuffer> earlier; // (SplitForHoist) ended parts and hoist buffers, in execution order before cmd
     VkCommandBuffer hoist = VK_NULL_HANDLE; // the last of `earlier` while it still takes commands
     bool hoist_live = false, hoist_pass_begun = false; // (HoistBuffer: nothing but one pass's draws since the split)
@@ -91,33 +91,36 @@ VkCommandPool BatchPool() {
     }();
     return pool;
 }
-// A second pool, for the command buffer the executor goes on in when a pass is left to the recorder to end
-// (HandOffPass): the recorder is then still recording into a buffer of the other pool.
-VkCommandPool HandoffPool() {
-    static VkCommandPool pool = [] {
+// More pools, for the command buffers the executor goes on in when a pass is left to the recorder to end
+// (HandOffPass): the recorder is then still recording into buffers of other pools. Pool 0 is BatchPool.
+constexpr int CommandPools = 8;
+VkCommandPool CommandPoolAt(int index) {
+    if (!index) return BatchPool();
+    static VkCommandPool pools[CommandPools]{};
+    if (!pools[index]) {
         auto& vk = Vk();
         VkCommandPoolCreateInfo ci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
         ci.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT; ci.queueFamilyIndex = vk.queue_family;
-        VkCommandPool made = VK_NULL_HANDLE; VK_CHECK(vkCreateCommandPool(vk.device, &ci, nullptr, &made));
-        return made;
-    }();
-    return pool;
+        VK_CHECK(vkCreateCommandPool(vk.device, &ci, nullptr, &pools[index]));
+    }
+    return pools[index];
 }
 std::mutex dead_commands_mutex;
 std::vector<VkCommandBuffer> dead_commands;
-std::unordered_set<VkCommandBuffer> handoff_commands; // (dead_commands_mutex) the live buffers of HandoffPool
+std::unordered_map<VkCommandBuffer, int> handoff_commands; // (dead_commands_mutex) the live buffers of the other pools, and which
 void DeadCommand(VkCommandBuffer cmd) { if (cmd) { std::lock_guard lock{dead_commands_mutex}; dead_commands.push_back(cmd); } }
 void FreeDeadCommands() { // (batch lock held, the recorder idle)
-    std::vector<VkCommandBuffer> dead, handed;
+    std::vector<VkCommandBuffer> dead, handed[CommandPools];
     {
         std::lock_guard lock{dead_commands_mutex}; dead.swap(dead_commands);
         if (!handoff_commands.empty()) for (size_t i = 0; i < dead.size();) {
-            if (!handoff_commands.erase(dead[i])) { ++i; continue; }
-            handed.push_back(dead[i]); dead[i] = dead.back(); dead.pop_back();
+            const auto it = handoff_commands.find(dead[i]);
+            if (it == handoff_commands.end()) { ++i; continue; }
+            handed[it->second].push_back(dead[i]); handoff_commands.erase(it); dead[i] = dead.back(); dead.pop_back();
         }
     }
     if (!dead.empty()) vkFreeCommandBuffers(Vk().device, BatchPool(), (u32)dead.size(), dead.data());
-    if (!handed.empty()) vkFreeCommandBuffers(Vk().device, HandoffPool(), (u32)handed.size(), handed.data());
+    for (int p = 1; p < CommandPools; ++p) if (!handed[p].empty()) vkFreeCommandBuffers(Vk().device, CommandPoolAt(p), (u32)handed[p].size(), handed[p].data());
 }
 
 void ReapWritebacks() {
@@ -426,32 +429,35 @@ void BatchTraceNote(const char* text) { if (batch_trace_fd >= 0 && batch_trace_i
 // OOT_PASS_HANDOFF=<draws> (off unless asked for): a pass that ends while the recorder still has that many of its
 // draws to record is ended by the recorder, and the command buffer with it; the executor goes on in a new command
 // buffer, which is submitted after that one. Otherwise the executor waits here for the recorder: 96 times a frame in
-// the Market, 14 draws behind each time, 1.3 ms a frame (0.35 ms with =4). The new buffer is of the other command pool
-// (a pool is one thread's at a time: BatchPool), so every other use of the pools (opening a batch, a split for
-// hoisted work, submitting) first waits for the recorder as before.
-// Off because it measured nothing where it could be measured (Ryzen 5700X, RTX 4070, 2026-12-23): the Market at half
-// render scale 84.9 fps with it and 84.8 without, and the same with three helper threads instead of seven - the
-// executor has that millisecond to spare there. It ran the Market, Hyrule Field, the castle's approach, Kokiri Forest
-// and the Deku Tree without a fault. Worth measuring where the executor is the limit.
+// the Market, 12 draws behind each time, 1.1 ms a frame. The new buffer is of another command pool, one the recorder
+// has no buffer left to end in (a pool is one thread's at a time: BatchPool; eight pools, so the executor can be
+// several passes ahead), and every other use of the pools (opening a batch, a split for hoisted work, submitting)
+// first waits for the recorder as before.
+// Off because it gains nothing that can be measured (Ryzen 5700X, RTX 4070, the Market at half render scale,
+// 2026-12-23): the executor is in the game's queues for 9.88 ms a frame with =16 and 10.00 without (three pairs),
+// 12.22 against 12.21 ms a frame. The waits it saves (1.1 -> 0.75 ms) come back as the new buffers' own cost and as
+// longer waits where everything recorded is needed, at each submit. It ran the Market, Hyrule Field, the castle's
+// approach, Kokiri Forest and the Deku Tree without a fault (with two pools).
 void AsyncEndPass(VkCommandBuffer cmd, void*, u64) { vkCmdEndRendering(cmd); VK_CHECK(vkEndCommandBuffer(cmd)); }
-u64 handed_until[2]{}; // (per pool: the recorder's queue position after the last buffer of it handed over)
+u64 handed_until[CommandPools]{}; // (per pool: the recorder's queue position after the last buffer of it handed over)
 u64 stat_handoffs = 0;
 bool HandOffPass() {
     static const u64 least = std::getenv("OOT_PASS_HANDOFF") ? std::strtoull(std::getenv("OOT_PASS_HANDOFF"), nullptr, 10) : 0;
     auto& q = async_queue;
     if (!least || batch.pass_end_hook || batch.hoist_live || GpuProfiling() || batch_trace_fd >= 0) return false;
     if (q.head.load(std::memory_order_relaxed) - q.tail.load(std::memory_order_acquire) < least) return false;
-    const int next = batch.cmd_pool ^ 1;
-    while (q.tail.load(std::memory_order_acquire) < handed_until[next]) { // (that pool's last buffer: nearly always long recorded)
-        if (q.sleeping.load(std::memory_order_seq_cst)) KickRecorder();
-        CpuRelax();
-    }
+    // (a pool the recorder is done with: its last buffer handed over has been ended. With none, the executor waits
+    // for the recorder as it would have without this.)
+    int next = -1;
+    const u64 recorded = q.tail.load(std::memory_order_acquire);
+    for (int i = 1; i < CommandPools && next < 0; ++i) { const int p = (batch.cmd_pool + i) % CommandPools; if (recorded >= handed_until[p]) next = p; }
+    if (next < 0) return false;
     auto& vk = Vk();
     VkCommandBuffer fresh = VK_NULL_HANDLE;
     VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-    ai.commandPool = next ? HandoffPool() : BatchPool(); ai.commandBufferCount = 1;
+    ai.commandPool = CommandPoolAt(next); ai.commandBufferCount = 1;
     VK_CHECK(vkAllocateCommandBuffers(vk.device, &ai, &fresh));
-    if (next) { std::lock_guard lock{dead_commands_mutex}; handoff_commands.insert(fresh); }
+    if (next) { std::lock_guard lock{dead_commands_mutex}; handoff_commands[fresh] = next; }
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     VK_CHECK(vkBeginCommandBuffer(fresh, &bi));

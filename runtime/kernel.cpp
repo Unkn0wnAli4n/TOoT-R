@@ -1347,16 +1347,19 @@ void rt_svc(Cpu* c, u32 imm) {
 #endif
             mine = std::strncmp(n, svc_time, std::strlen(svc_time)) == 0; } return mine == 1; }(), imm, c};
     // OOT_GUEST_TIMELINE=<file> (diagnostic): every system call of every game thread that took 3 us or longer, in a
-    // 100 ms window 30 s after the first call, as "thread start-us end-us call caller callers..." lines.
+    // 100 ms window 30 s after the first call (OOT_GUEST_TIMELINE_AT=<s>: that long after; check what the game showed then), as "thread start-us end-us call caller callers..." lines.
     static const char* guest_timeline = std::getenv("OOT_GUEST_TIMELINE");
     struct SvcSpan {
         bool on = false; u32 imm; u64 chain[5]{}; std::chrono::steady_clock::time_point t0;
-        static std::chrono::steady_clock::time_point Origin() { static const auto o = std::chrono::steady_clock::now(); return o; }
+        static double At() { static const double at = std::getenv("OOT_GUEST_TIMELINE_AT") ? std::atof(std::getenv("OOT_GUEST_TIMELINE_AT")) : 30.0; return at; } // (seconds after the first call)
+        static std::chrono::steady_clock::time_point Origin() { static const auto o = [] { const auto t = std::chrono::steady_clock::now();
+            if (FILE* f = std::fopen(guest_timeline, "a")) { std::fprintf(f, "origin %lld\n", (long long)std::chrono::duration_cast<std::chrono::microseconds>(t.time_since_epoch()).count() + (long long)(At() * 1e6)); std::fclose(f); }
+            return t; }(); return o; }
         SvcSpan(bool wanted, u32 i, Cpu* c) : imm(i) {
             if (!wanted) return;
             t0 = std::chrono::steady_clock::now();
             const double at = std::chrono::duration<double>(t0 - Origin()).count();
-            if (at < 30.0 || at > 30.1) { if (at > 30.3) Flush(); return; }
+            if (at < At() || at > At() + 0.1) { if (at > At() + 0.3) Flush(); return; }
             on = true; chain[0] = c->x[30]; chain[4] = i == 0x1a ? c->x[1] : c->x[0]; // (last: the address locked, unlocked or waited on)
             u64 fp = c->x[29];
             for (int d = 1; d < 4 && fp && fp % 8 == 0 && fp >= 0x1000 && fp < (1ull << 47); ++d) {
@@ -1378,7 +1381,7 @@ void rt_svc(Cpu* c, u32 imm) {
         ~SvcSpan() {
             if (!on) return;
             const auto now = std::chrono::steady_clock::now();
-            const double a = std::chrono::duration<double, std::micro>(t0 - Origin()).count() - 30e6, b = std::chrono::duration<double, std::micro>(now - Origin()).count() - 30e6;
+            const double a = std::chrono::duration<double, std::micro>(t0 - Origin()).count() - At() * 1e6, b = std::chrono::duration<double, std::micro>(now - Origin()).count() - At() * 1e6;
             if (b - a < 3 && imm != 0x1a && imm != 0x1b && imm != 0x35) return;
             char n[32] = {}, line[256];
 #ifdef __linux__

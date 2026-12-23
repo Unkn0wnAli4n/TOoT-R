@@ -111,7 +111,7 @@ bool BackgroundGpuThreads() {
 }
 static bool IsDrawOp(u32 op) { switch ((Op)op) { case Op::DrawArrays: case Op::DrawElements: case Op::DrawArraysInstanced: case Op::DrawElementsInstanced: case Op::DrawElementsBaseVertex: return true; default: return false; } }
 bool TimelineOn() { static const bool on = std::getenv("OOT_TIMELINE") != nullptr; return on; }
-double TimelineMs() { static const auto t0 = std::chrono::steady_clock::now(); return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); }
+double TimelineMs() { static const auto t0 = [] { const auto t = std::chrono::steady_clock::now(); RT_LOG("T origin %lld", (long long)std::chrono::duration_cast<std::chrono::microseconds>(t.time_since_epoch()).count()); return t; }(); return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); }
 namespace {
 struct Work { std::shared_ptr<const CommandList> list; size_t next = 0, end = ~size_t{0}; };
 struct QueueContext {
