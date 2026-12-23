@@ -245,14 +245,17 @@ bool only_draws_since_full = false, draw_begin_pending = false;
 // OOT_RELAXED_PASS_BARRIERS=1: passes that follow only draw passes start with the fragment-stage barrier.
 bool RelaxedPassBarriers() { static const bool on = [] { const char* e = std::getenv("OOT_RELAXED_PASS_BARRIERS"); return e && std::atoi(e) != 0; }(); return on; }
 
-// ---- clears in the pass that follows (OOT_PASS_CLEARS=1) ----
+// ---- clears in the pass that follows (OOT_PASS_CLEARS=0: off) ----
+// On since 2026-12-23: in the Market 276 full barriers a frame become 236 and the GPU's time 10.91 ms for 11.18 at 4K
+// on an RTX 4070 (a barrier over the graphics stages costs it about 6 us: with none at all, which is not correct,
+// it measured 9.55 ms). The frame rate there is the same, the CPU side being the limit (81.1 and 81.2 fps).
 // A clear of a draw target was its own piece of work: the open pass ended, a full barrier, the clear, and a new pass with
 // another full barrier for the draws into it. Held instead, it becomes the first command of the next pass when that pass
 // draws into the cleared view at its size (as the other renderer of this game does); in every other case - other work,
 // a submission, the pass already open, a different target - it is recorded as before, ahead of that.
 struct HeldClear { VkImageView view; VkImageAspectFlags aspect; VkClearValue value; VkExtent2D extent; std::function<void(VkCommandBuffer)> record; };
 std::vector<HeldClear> held_clears; std::vector<u64> held_key; bool flushing_held = false; u64 stat_clears_in_pass = 0, stat_clears_held = 0;
-bool PassClears() { static const bool on = [] { const char* e = std::getenv("OOT_PASS_CLEARS"); return e && std::atoi(e) != 0 && !std::getenv("OOT_PASS_HAZARDS"); }(); return on; }
+bool PassClears() { static const bool on = [] { const char* e = std::getenv("OOT_PASS_CLEARS"); return (!e || std::atoi(e) != 0) && !std::getenv("OOT_PASS_HAZARDS"); }(); return on; }
 } // namespace
 // ---- the recorder thread (PassDraw's async draws) ----
 namespace {

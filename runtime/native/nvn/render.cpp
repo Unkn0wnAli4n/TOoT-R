@@ -2654,7 +2654,7 @@ thread_local SegmentOutput* resolve_out=nullptr;
 // the scene by - some 250 draws a frame in Castle Town, a tenth of all. The settings window's Light Probe row draws it
 // every 2nd or 4th frame instead: its clears and draws are left out in the frames between, so it keeps the last one's
 // picture (the passes that filter it run as before). OOT_PROBE_RATE=<n> overrides.
-bool PassClearsWanted(){static const bool on=[]{const char* e=std::getenv("OOT_PASS_CLEARS");return e&&std::atoi(e)!=0&&!std::getenv("OOT_PASS_HAZARDS");}();return on;}
+bool PassClearsWanted(){static const bool on=[]{const char* e=std::getenv("OOT_PASS_CLEARS");return (!e||std::atoi(e)!=0)&&!std::getenv("OOT_PASS_HAZARDS");}();return on;}
 bool ProbeFrameSkipped(){
     static const int env=std::getenv("OOT_PROBE_RATE")?std::atoi(std::getenv("OOT_PROBE_RATE")):0;
     const int every=env?env:gfx::Current().probe_rate;
