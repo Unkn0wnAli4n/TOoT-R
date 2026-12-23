@@ -127,7 +127,7 @@ const std::vector<Row>& Rows() {
          "The size of the game's window on the desktop.", false, false},
         {"Display", "Display Mode", &S::display_mode, {{"Windowed", 0}, {"Fullscreen", 1}}, "Fullscreen fills the display the window is on.", false, false},
         {"Display", "Aspect Ratio", &S::aspect, {{"16:9 (bars)", 0}, {"16:9 stretched", 1}, {"Display's shape", 2}, {"4:3", 6}, {"16:10", 3}, {"21:9", 4}, {"32:9", 5}},
-         "16:9 is the game's own picture, shown whole with bars or stretched. The other choices make the game draw a picture of that shape: more of the world at the sides on a wide screen, no bars on a 16:10 one such as the Steam Deck's (and fewer pixels to draw). The HUD keeps its shape. These take effect after a restart.", false, false},
+         "16:9 is the game's own picture, shown whole with bars or stretched. The other choices make the game draw a picture of that shape: more of the world at the sides on a wide screen, no bars on a 16:10 one such as the Steam Deck's (and fewer pixels to draw). The HUD keeps its shape.", false, false},
         {"Display", "HUD Placement", &S::hud_edges, {{"Centred (16:9)", 0}, {"Screen edges", 1}},
          "On a picture wider than 16:9: whether hearts, buttons and the minimap sit at the screen's edges or stay where a 16:9 screen has them. Menus stay in the middle.", false, false},
         {"Display", "Window Scaling Filter", &S::upscaling, {{"Linear", 0}, {"Catmull-Rom", 1}, {"Lanczos", 2}, {"FSR 1", 3}}, "Only matters when the window is not the picture's own size (2560 x 1440): the filter that stretches or shrinks the finished picture to fit it. Not the Upscaler, which builds the picture from the 3D scene.", false, false},
