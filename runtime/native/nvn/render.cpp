@@ -2117,8 +2117,12 @@ bool WriteDescriptors(Pipeline& pipeline){
         }
     }
     // Driver banks for this draw go to the ring; recycle it (after the GPU is done) when low.
-    if(resolve_worker&&(!ring.buffer||ring.head+32*DriverBankSize+(4u<<20)>ring.size)){RESOLVE_BAIL();return false;}
-    if(ring.buffer&&ring.head+32*DriverBankSize+(4u<<20)>ring.size){Flush();ring.head=0;++ring_generation;ring_banks.clear();uniform_overlay_cache.clear();}
+    // (looked at once: the threads resolving draws take from the ring at the same time, and one that found room, then
+    // found none a line later, flushed - behind the lock the executor holds while it waits for that thread. The game
+    // froze, rarely, while a place loaded.)
+    {const bool low=!ring.buffer||ring.head+32*DriverBankSize+(4u<<20)>ring.size;
+     if(resolve_worker){if(low){RESOLVE_BAIL();return false;}}
+     else if(low&&ring.buffer){Flush();ring.head=0;++ring_generation;ring_banks.clear();uniform_overlay_cache.clear();}}
     // Uploads below may flush, retiring this batch's descriptor pools: then write a fresh set.
     for(u64 flushes=~0ull;flushes!=FlushCount();){
     flushes=FlushCount();

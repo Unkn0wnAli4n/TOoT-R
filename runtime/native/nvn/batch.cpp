@@ -1232,6 +1232,14 @@ void WaitUntil(const std::function<bool()>& done) {
 
 
 void Flush() {
+    // (a thread resolving draws for the executor must not come here: the executor holds the lock while it waits for
+    // that thread. Its draw is left to the executor instead.)
+    if (resolve_worker) {
+        RESOLVE_BAIL();
+        static std::atomic<bool> told{false};
+        if (!told.exchange(true)) RT_LOG("a draw being resolved ahead asked for a flush (from tootr+%#llx): left to the executor", (unsigned long long)TraceCaller(__builtin_return_address(0)));
+        return;
+    }
     std::lock_guard lock{BatchMutex()};
     const u64 before = batch.wait_ns;
     Submit();
