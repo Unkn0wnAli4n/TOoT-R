@@ -9,6 +9,7 @@ struct Cpu;
 namespace tools {
 
 // ---- the hooks (engine_hooks.cpp calls them at tools/oot_patches.py's sites) ----
+bool IsLinkActor(unsigned long long actor);                       // (the actor of a movement update is Link)
 void PlayerUpdate(Cpu* c, unsigned long long actor);            // Link's movement update, before its ground test
 void FlightPose(Cpu* c, unsigned long long actor, unsigned long long matrix);
 void FlightRotation(Cpu* c, unsigned long long controller, unsigned long long matrix);

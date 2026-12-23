@@ -28,9 +28,9 @@ constexpr Field fields[] = {
     {"show_fps", &Settings::show_fps}, {"ai_upscaler", &Settings::ai_upscaler}, {"volume", &Settings::volume},
     {"anti_aliasing", &Settings::anti_aliasing}, {"aspect", &Settings::aspect}, {"shadow_quality", &Settings::shadow_quality},
     {"foliage_shadows", &Settings::foliage_shadows}, {"foliage_distance", &Settings::foliage_distance}, {"grass_density", &Settings::grass_density},
-    {"shadow_distance", &Settings::shadow_distance}, {"contact_shadows", &Settings::contact_shadows}, {"fov", &Settings::fov}, {"text_speed", &Settings::text_speed},
+    {"shadow_distance", &Settings::shadow_distance}, {"contact_shadows", &Settings::contact_shadows}, {"object_detail", &Settings::object_detail}, {"fov", &Settings::fov}, {"text_speed", &Settings::text_speed},
     {"neural_render", &Settings::neural_render}, {"neural_strength", &Settings::neural_strength},
-    {"camera_speed", &Settings::camera_speed}, {"mute_background", &Settings::mute_background}, {"occlusion", &Settings::occlusion}, {"probe_rate", &Settings::probe_rate}, {"skip_opening", &Settings::skip_opening}, {"cycle_items", &Settings::cycle_items}, {"pause_background", &Settings::pause_background}, {"hud_edges", &Settings::hud_edges}, {"hdr", &Settings::hdr}, {"upscaler", &Settings::upscaler}, {"dlss_model", &Settings::dlss_model}, {"upscale_quality", &Settings::upscale_quality}, {"cheat_health", &Settings::cheat_health}, {"cheat_rupees", &Settings::cheat_rupees}, {"cheat_magic", &Settings::cheat_magic}, {"game_speed", &Settings::game_speed}, {"audio_device", &Settings::audio_device}, {"output_height", &Settings::output_height}, {"gpu", &Settings::gpu}, {"low_latency", &Settings::low_latency}, {"text_size", &Settings::text_size}, {"fps_corner", &Settings::fps_corner}, {"language", &Settings::language}, {"move_speed", &Settings::move_speed}, {"autosave", &Settings::autosave}, {"damage_taken", &Settings::damage_taken}, {"frame_gen", &Settings::frame_gen}, {"frame_gen_by", &Settings::frame_gen_by}, {"smooth_motion", &Settings::smooth_motion}, {"hdr_peak", &Settings::hdr_peak}, {"hdr_paper", &Settings::hdr_paper}, {"hdr_boost", &Settings::hdr_boost},
+    {"camera_speed", &Settings::camera_speed}, {"mute_background", &Settings::mute_background}, {"occlusion", &Settings::occlusion}, {"probe_rate", &Settings::probe_rate}, {"skip_opening", &Settings::skip_opening}, {"skip_cutscenes", &Settings::skip_cutscenes}, {"cycle_items", &Settings::cycle_items}, {"pause_background", &Settings::pause_background}, {"hud_edges", &Settings::hud_edges}, {"hdr", &Settings::hdr}, {"upscaler", &Settings::upscaler}, {"dlss_model", &Settings::dlss_model}, {"upscale_quality", &Settings::upscale_quality}, {"cheat_health", &Settings::cheat_health}, {"cheat_rupees", &Settings::cheat_rupees}, {"cheat_magic", &Settings::cheat_magic}, {"game_speed", &Settings::game_speed}, {"audio_device", &Settings::audio_device}, {"output_height", &Settings::output_height}, {"gpu", &Settings::gpu}, {"low_latency", &Settings::low_latency}, {"text_size", &Settings::text_size}, {"fps_corner", &Settings::fps_corner}, {"language", &Settings::language}, {"move_speed", &Settings::move_speed}, {"autosave", &Settings::autosave}, {"damage_taken", &Settings::damage_taken}, {"frame_gen", &Settings::frame_gen}, {"frame_gen_by", &Settings::frame_gen_by}, {"smooth_motion", &Settings::smooth_motion}, {"hdr_peak", &Settings::hdr_peak}, {"hdr_paper", &Settings::hdr_paper}, {"hdr_boost", &Settings::hdr_boost},
 };
 
 void Save(const Settings& s) {
@@ -85,6 +85,8 @@ Settings Sanitized(Settings s) {
     s.grass_density = std::clamp(s.grass_density / 25 * 25, 0, 300);
     s.shadow_distance = std::clamp(s.shadow_distance / 25 * 25, 25, 400);
     s.contact_shadows = s.contact_shadows ? 1 : 0;
+    s.skip_cutscenes = s.skip_cutscenes ? 1 : 0;
+    s.object_detail = std::clamp(s.object_detail / 25 * 25, 25, 400);
     s.fov = std::clamp(s.fov / 5 * 5, 80, 130);
     s.text_speed = std::clamp(s.text_speed, 100, 1000);
     s.camera_speed = std::clamp(s.camera_speed / 25 * 25, 50, 300);

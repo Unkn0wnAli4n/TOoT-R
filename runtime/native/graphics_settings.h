@@ -42,6 +42,7 @@ struct Settings {
     int probe_rate = 1;      // the game's light probe is drawn every n-th frame: 1 (the game's), 2, 4
     int pause_background = 0; // 1: the game holds while another window is in front (no logic, frames or sound)
     int cycle_items = 0;     // a tap of R or L changes the item on ZR: 0 off, 1 last used, 2 arrows/bottles/spells, 3 +bombs, 4 +tools
+    int skip_cutscenes = 0;  // 1: story cutscenes end through the game's own skip shortly after they begin
     int skip_opening = 0;    // 1: a new game starts in Link's house, past the opening's movies (its state is set as the game sets it)
     int hud_edges = 1;       // on a picture wider than 16:9: 1 the HUD's side groups at the screen's edges, 0 in the middle 16:9
     int upscaler = 0;        // what makes the picture from the 3D scene: 0 the game's own network, 1 NVIDIA DLSS (DLAA at Upscaler Quality Native), 3 AMD FSR 3.1, 4 AMD FSR 4, 6 none (a plain stretch), 7 none + FXAA
@@ -71,6 +72,7 @@ struct Settings {
     int foliage_distance = 100; // how far bushes and other scattered foliage are drawn, percent of the game's (25..400)
     int grass_density = 100;    // how much grass is drawn, percent of the game's (0..300)
     int shadow_distance = 100;  // how far the sun's and characters' shadows reach, percent of the game's (25..400)
+    int object_detail = 100;    // the distance at which models change to their simpler versions, percent of the game's (25..400)
     int contact_shadows = 1;    // the short screen-space shadows where things touch: 1 on (the game's), 0 off
     int occlusion = 0;       // the game's occlusion tests: 0 everything counts as visible (default), 1 counted on the GPU (at start; can flicker)
 };

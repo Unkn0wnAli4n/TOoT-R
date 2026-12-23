@@ -112,6 +112,74 @@ void Frame() {
 }
 } // namespace scenedetail
 
+// ---- Object Detail (sites 131-146) ------------------------------------------------------------------------------------
+// A model changes to a simpler version where its distance passes its own LOD scale times the console's coefficient,
+// and the frame's distance scale enters the same sum. The game works this out in eight places; in each, the model's
+// scale (131-138) and the distance scale (139-146) are multiplied by the row's percentage right after they are loaded.
+// Models that fade from one version to the next (trees: the flag at +0x8b) keep the game's distance scale: scaled,
+// they vanished. The registers are each place's own: {the float register, the register holding the model}.
+void ObjectDetail(Cpu* c, int index) {
+    const int percent = gfx::Current().object_detail;
+    if (percent == 100) return;
+    static const struct { int value, model; } places[16] = {
+        {3, 25}, {3, 24}, {3, 25}, {1, 22}, {3, 8}, {3, 20}, {3, 20}, {1, 23},
+        {4, 25}, {4, 24}, {4, 25}, {10, 22}, {5, 8}, {5, 20}, {4, 20}, {5, 23}};
+    const auto& place = places[index];
+    const u64 model = c->x[place.model];
+    if (!Readable(model)) return;
+    if (index >= 8 && (Load<u8>(model + 0x8b) & 1)) return;
+    SetLowFloat(c->v[place.value], LowFloat(c->v[place.value]) * (percent / 100.0f));
+}
+
+// ---- Skip Cutscenes (sites 147, 148; Link seen at site 95) --------------------------------------------------------------
+// The event manager ticks every running event and tests bit 2 of its node's flags: the node's own skip, which the
+// game sets when the player asks to skip. With the row on, the bit is set for a story cutscene once the same event
+// has run for three quarters of a second (the fade into it is over by then, so no black picture stays): the game then
+// takes its own skip path, and what the cutscene sets is set as after a skip by hand.
+// Story cutscenes are the events named Dm_...; left to play are the game's own systems run as events (Dm_SY_: map
+// changes, chests, item and shop hand-overs, the ocarina), a song being taught (Dm_MelodyGet_, which asks for the song
+// back inside the event), the title scene and the credits, any event while the ocarina waits for notes, and
+// everything while Link is not in the world (the title's demos). The test's place, the bit and these rules are from
+// other ports of this game for this same version (GPL-3); the code is this runtime's.
+namespace cutscene {
+std::atomic<long long> link_seen_ns{0}, note_wait_ns{0};
+long long Now() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+bool On() { return gfx::Current().skip_cutscenes != 0; }
+void LinkSeen(u64 actor) { if (On() && tools::IsLinkActor(actor)) link_seen_ns.store(Now(), std::memory_order_relaxed); }
+// (148) the note-wait action's tick: w8 its flags byte (bit 1 while it runs), its kind at +0x20: 1 and 3 played freely,
+// 2 a song being taught, 7 a song game, 10 and 11 a melody recorded and played back
+void NoteWait(Cpu* c) {
+    if (!On() || !(c->x[8] & 2) || !Readable(c->x[0])) return;
+    const u32 kind = Load<u32>(c->x[0] + 0x20);
+    if (kind == 1 || kind == 2 || kind == 3 || kind == 7 || kind == 10 || kind == 11) note_wait_ns.store(Now(), std::memory_order_relaxed);
+}
+// (147) an event's tick: its player in x23 (its name's address at +8), the node's flags in w8
+void Tick(Cpu* c) {
+    if (!On()) return;
+    const u64 player = c->x[23];
+    if (!Readable(player)) return;
+    const u64 at = Load<u64>(player + 8);
+    if (!Readable(at)) return;
+    char name[65]; size_t n = 64; const size_t room = 4096 - (size_t)(at & 4095);
+    if (n > room) n = room; // (not past the page's end: the next one may not be there)
+    std::memcpy(name, reinterpret_cast<const void*>(at), n); name[n] = 0;
+    const auto starts = [&](const char* p) { return std::strncmp(name, p, std::strlen(p)) == 0; };
+    if (!starts("Dm_") || starts("Dm_SY_") || starts("Dm_MelodyGet_") || starts("Dm_Title") || starts("Dm_StaffCredit")) return;
+    const long long now = Now();
+    if (now - note_wait_ns.load(std::memory_order_relaxed) < 250'000'000) return;   // (the ocarina waits for notes)
+    if (now - link_seen_ns.load(std::memory_order_relaxed) > 1'000'000'000) return; // (Link is not in the world)
+    u64 hash = 0xcbf29ce484222325ull; for (const char* s = name; *s; ++s) hash = (hash ^ (u8)*s) * 0x100000001b3ull;
+    static std::mutex lock; static u64 seen_player = 0, seen_hash = 0, told = 0; static long long since = 0;
+    bool skip = false, say = false;
+    { std::lock_guard l{lock};
+      if (player != seen_player || hash != seen_hash) { seen_player = player; seen_hash = hash; since = now; }
+      if (now - since >= 750'000'000) { skip = true; if (hash != told) { told = hash; say = true; } } }
+    if (!skip) return;
+    c->x[8] |= 4;
+    if (say) RT_LOG("cutscene %s skipped (Skip Cutscenes)", name);
+}
+} // namespace cutscene
+
 void ScaleApply(Cpu* c) {
     if (!oot_fixed_resolution) return;
     const u64 module = c->x[20];
@@ -1011,12 +1079,16 @@ extern "C" void oot_site(Cpu* c, int id) {
     case 125: farshadow::Texel(c, 0, c->x[21]); break;
     case 126: ShadowSide(c); break;
     case 128: jobwait::Head(); break;
+    case 131: case 132: case 133: case 134: case 135: case 136: case 137: case 138:
+    case 139: case 140: case 141: case 142: case 143: case 144: case 145: case 146: ObjectDetail(c, id - 131); break;
     case 129: jobwait::HandedOut(); break;
     case 87: tools::Life(c, true); break;
     case 88: tools::Life(c, false); break;
     case 89: case 90: tools::Speed(c, c->x[0], false); break;
     case 91: tools::Speed(c, c->x[0], true); break;
-    case 95: tools::PlayerUpdate(c, c->x[19]); break;
+    case 95: cutscene::LinkSeen(c->x[19]); tools::PlayerUpdate(c, c->x[19]); break;
+    case 147: cutscene::Tick(c); break;
+    case 148: cutscene::NoteWait(c); break;
     case 96: tools::FlightPose(c, c->x[19], c->x[25]); break;
     case 97: tools::FlightRotation(c, c->x[0], c->x[1]); break;
     case 98: tools::FreeView(c, c->x[20]); break;

@@ -629,6 +629,13 @@ void Tick(Cpu* c) { // (Link's update: play)
 }
 } // namespace cycle
 
+// Whether an actor whose movement is being updated is Link (the test PlayerUpdate makes, for hooks that only ask).
+bool IsLinkActor(unsigned long long actor) {
+    if (!Readable(actor)) return false;
+    const u64 components = Load<u64>(actor + 624);
+    const u64 movement = Readable(components) ? Load<u64>(components + 800) : 0;
+    return Readable(movement) && Load<u64>(movement + 24) == actor && IsPlayer(movement - 0x1d50);
+}
 void PlayerUpdate(Cpu* c, unsigned long long actor) {
     flight_actor = 0;
     if (!Ready()) return;
