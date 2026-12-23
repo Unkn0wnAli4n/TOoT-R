@@ -974,7 +974,7 @@ u32 CurrentDependencyValue(StageState& stage,const nvshader::Dependency& d){
     default:return Cbuf(&stage,d.bank,d.offset);
     }
 }
-struct ShaderVariant { const ShaderCode* source; nvshader::Request request; nvshader::Result compiled; VkShaderModule module=VK_NULL_HANDLE; VkShaderModule fallback_vertex_module=VK_NULL_HANDLE; /* (mesh fallback: the generated vertex stage of a mesh program) */ std::vector<std::array<u32,3>> texture_dependencies;
+struct ShaderVariant { std::vector<u8> size_only; /* (per resource: a texture the program only asks the size of - SizeOnlyTextures) */ const ShaderCode* source; nvshader::Request request; nvshader::Result compiled; VkShaderModule module=VK_NULL_HANDLE; VkShaderModule fallback_vertex_module=VK_NULL_HANDLE; /* (mesh fallback: the generated vertex stage of a mesh program) */ std::vector<std::array<u32,3>> texture_dependencies;
     u64 cache_key=0,identity=0;
     mutable std::atomic<u64> resource_hash{0}; }; // (see SameResources) // (identity: what the translation is, the same in every run; cache_key 0: not in the shader cache)
 struct CompileTime { double translate=0, pipelines=0; u32 created=0, cached=0; } compile_time; // seconds since the last report
@@ -1123,6 +1123,30 @@ void ShaderCacheStore(u64 key,const nvshader::Result& r){
     std::lock_guard lock{shader_cache_mutex};
     shader_cache_entries[key].push_back(r);
 }
+// Textures a program binds but never reads: it only asks their size (the game has a vertex program that does this
+// with the very target it draws into, three sizes of it a frame, and each was copied whole for the draw to "sample").
+// From the SPIR-V: a variable all of whose loads end in size, level-count or sample-count queries. Anything not
+// understood counts as read.
+std::vector<u8> SizeOnlyTextures(const nvshader::Result& compiled){
+    std::vector<u8> result(compiled.resources.size(),0);
+    const auto& w=compiled.spirv;if(w.size()<5)return result;
+    std::unordered_map<u32,u32> binding,origin; // variable -> its binding; a loaded value (or its image) -> its variable
+    std::unordered_map<u32,u32> loads;std::unordered_set<u32> read;
+    for(size_t i=5;i<w.size();){const u32 op=w[i]&0xffff,len=w[i]>>16;if(!len||i+len>w.size())return result;
+        if(op==71&&len>=4&&w[i+2]==33)binding[w[i+1]]=w[i+3];i+=len;}
+    for(size_t i=5;i<w.size();){const u32 op=w[i]&0xffff,len=w[i]>>16;
+        if(op==61&&len>=4&&binding.count(w[i+3])){origin[w[i+2]]=w[i+3];++loads[w[i+3]];}                 // OpLoad
+        else if((op==100||op==83)&&len>=4&&origin.count(w[i+3]))origin[w[i+2]]=origin[w[i+3]];             // OpImage, OpCopyObject
+        else if(op==103||op==104||op==106||op==107){}                                                     // the queries
+        else if(op!=71&&op!=5&&op!=15&&op!=59&&op!=72){                                                   // (not decorations, names, the entry point, the variable)
+            for(u32 k=1;k<len;++k){const u32 id=w[i+k];if(const auto o=origin.find(id);o!=origin.end())read.insert(o->second);else if(binding.count(id))read.insert(id);}}
+        i+=len;}
+    for(size_t r=0;r<compiled.resources.size();++r){const auto& res=compiled.resources[r];
+        if(res.kind!=nvshader::ResourceKind::Texture||res.count!=1)continue;
+        for(const auto& [variable,b]:binding)if(b==res.binding&&loads.count(variable)&&!read.count(variable))result[r]=1;
+        for(const auto& [variable,b]:binding)if(b==res.binding&&(read.count(variable)||!loads.count(variable)))result[r]=0;} // (another variable of the binding that is read, or one never loaded: not known)
+    return result;
+}
 ShaderVariant& CompileShader(const ShaderCode& code, u32 binding_base, const ShaderVariant* previous) {
     auto& stage = (*tls_state).stages[ShaderPublicStage[code.stage]];
     nvshader::Request request; request.stage=code.stage; request.binding_base=binding_base; request.code=&code.code; request.control=&code.control;
@@ -1213,6 +1237,7 @@ ShaderVariant& CompileShader(const ShaderCode& code, u32 binding_base, const Sha
     if(variant->compiled.global_loads||variant->compiled.global_stores)PatchAddressTable(variant->compiled.spirv);
     VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO}; info.codeSize=variant->compiled.spirv.size()*4;info.pCode=variant->compiled.spirv.data();
     {const auto module_t0=std::chrono::steady_clock::now();VK_CHECK(vkCreateShaderModule(Vk().device,&info,nullptr,&variant->module));hitch.module+=std::chrono::duration<double>(std::chrono::steady_clock::now()-module_t0).count();}
+    variant->size_only=SizeOnlyTextures(variant->compiled);
     if(!variant->compiled.fallback_vertex_spirv.empty()){VkShaderModuleCreateInfo vi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};vi.codeSize=variant->compiled.fallback_vertex_spirv.size()*4;vi.pCode=variant->compiled.fallback_vertex_spirv.data();
         VK_CHECK(vkCreateShaderModule(Vk().device,&vi,nullptr,&variant->fallback_vertex_module));
         if(const char* dir=std::getenv("OOT_SHADER_DUMP")){char path[512];std::snprintf(path,sizeof path,"%s/%llx-v%zu-fbvertex.spv",dir,(unsigned long long)code.address,shaders.size());if(FILE* file=std::fopen(path,"wb")){std::fwrite(vi.pCode,1,vi.codeSize,file);std::fclose(file);}}}
@@ -2289,7 +2314,10 @@ bool WriteDescriptors(Pipeline& pipeline){
                     TextureView view=binding.view;view.target=ShaderViewTarget(r.texture_type,t)+1;
                     if(r.kind==nvshader::ResourceKind::Image){view.swizzle[0]=2;view.swizzle[1]=3;view.swizzle[2]=4;view.swizzle[3]=5;} // storage views: identity
                     Texture* sampled=&t;
-                    if(r.kind==nvshader::ResourceKind::Texture&&shader->source->stage!=5){
+                    static const bool size_only_on=!std::getenv("OOT_SIZE_ONLY_TEXTURES")||std::atoi(std::getenv("OOT_SIZE_ONLY_TEXTURES"))!=0; // (=0: copied as before)
+                    const size_t resource_index=&r-shader->compiled.resources.data();
+                    const bool only_size=size_only_on&&resource_index<shader->size_only.size()&&shader->size_only[resource_index];
+                    if(r.kind==nvshader::ResourceKind::Texture&&shader->source->stage!=5&&!only_size){
                         for(u32 color=0;color<(*tls_state).color_count;++color)if((*tls_state).targets.colors[color]&&HostTexture((*tls_state).targets.colors[color])==&t&&(((*tls_state).channel>>(color*4))&15)){
                             if(resolve_worker){RESOLVE_BAIL();return false;} // (a copy of the target: recorded by the executor)
                             auto& snapshot=attachment_snapshots[&t];
