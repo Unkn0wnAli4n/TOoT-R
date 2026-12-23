@@ -82,6 +82,28 @@ std::shared_ptr<const CommandList> LookupCommandList(u64 handle) {
     return it == lists.end() ? nullptr : it->second;
 }
 
+// Command lists whose handle was given to a newer recording, freed away from the game's threads: a thread of their
+// own takes them when the executor has presented a frame (nvn::DropRetiredLists) or a few hundred have gathered.
+struct RetiredLists {
+    std::mutex mutex; std::condition_variable wake; std::vector<std::shared_ptr<CommandList>> lists; bool go = false; std::thread thread;
+    RetiredLists() { thread = std::thread([this] { rt::SetThreadName("nvn-lists");
+        std::vector<std::shared_ptr<CommandList>> mine;
+        for (;;) { { std::unique_lock lock{mutex}; wake.wait(lock, [&] { return go; }); go = false; mine.swap(lists); } mine.clear(); } }); thread.detach(); }
+};
+RetiredLists* Retired() { static RetiredLists* r = new RetiredLists; return r; }
+void RetireList(std::shared_ptr<CommandList> list) {
+    static const bool on = [] { const char* e = std::getenv("OOT_LIST_RETIRE"); return !e || e[0] != '0'; }();
+    if (!on) return; // (the caller's reference ends with this call)
+    RetiredLists& r = *Retired(); bool full;
+    { std::lock_guard lock{r.mutex}; r.lists.push_back(std::move(list)); full = r.lists.size() >= 512 && !r.go; if (full) r.go = true; }
+    if (full) r.wake.notify_one();
+}
+void DropRetiredLists() { // (the executor, once a frame)
+    RetiredLists& r = *Retired(); bool wake;
+    { std::lock_guard lock{r.mutex}; wake = !r.lists.empty() && !r.go; if (wake) r.go = true; }
+    if (wake) r.wake.notify_one();
+}
+
 // The command list being recorded by a guest command buffer (for command natives).
 CommandList& Recording(u64 object) {
     CommandBufferState* cb = HostCommandBuffer(object);
@@ -590,13 +612,20 @@ NATIVE("nvnCommandBufferEndRecording") {
     const u64 handle = TakeControl(c, c->x[0], *cb);
     cb->recording = false;
     cb->last_commands = cb->list->commands.size();
-    for (u32 i = 0; i < cb->list->commands.size(); ++i) if ((Op)cb->list->commands[i].op == Op::CallCommands) cb->list->calls.push_back(i);
-    for (const auto& command : cb->list->commands) if (((Op)command.op == Op::SetRenderEnableConditional || (Op)command.op == Op::ReportCounter) && command.x[7]) { cb->list->has_flags = true; break; }
+    // (`calls` and `has_flags` are kept as the commands are recorded: going over the list for them here, twice, was
+    // 0.9 us of each recording's end on the game's render threads)
     cb->list->indexed = true;
+    // The list this handle named before is not freed here: its few hundred commands each own their captured bytes,
+    // and letting go of them took 3.9 us of the 5.1 us this call cost a render thread, a hundred times a frame. It
+    // goes to a thread that has nothing else to do (RetiredLists). OOT_LIST_RETIRE=0: freed here, as before.
+    std::shared_ptr<CommandList> old;
     {
         std::lock_guard lock{lists_mutex};
-        lists[handle].reset(cb->list);
+        auto& slot = lists[handle];
+        old = std::move(slot);
+        slot.reset(cb->list);
     }
+    if (old) RetireList(std::move(old));
     cb->list = nullptr;
     Ret(c, handle);
 }
@@ -697,7 +726,7 @@ Step ExecuteFrom(const CommandList& list, size_t& index, size_t end, std::vector
             wait = w; ++index;
             return Step::Wait;
         }
-        case Op::QueuePresent: PresentWindowTexture(x[0], (s32)x[1]); UploadTexturesAhead(); latency::FrameDone(); break; // (the driver's low latency pacing: no lock held here)
+        case Op::QueuePresent: PresentWindowTexture(x[0], (s32)x[1]); UploadTexturesAhead(); DropRetiredLists(); latency::FrameDone(); break; // (the driver's low latency pacing: no lock held here)
         case Op::ResetCounter: if (FrameLogged()) RT_LOG("counter reset %llu", (unsigned long long)x[0]); ResetRenderCounter((u32)x[0]); break;
         // CPU-visible signals land once the GPU work recorded before them has completed.
         case Op::FenceSync: {
@@ -917,7 +946,7 @@ NATIVE("nvnCommandBufferReportCounter") {
         if (auto* word = static_cast<u64*>(ResolveAddress(address, 16))) *word = 4096;
         return;
     }
-    if (auto* word = static_cast<u64*>(ResolveAddress(address, 16))) { *word = 0; command.x[7] = 1; }
+    if (auto* word = static_cast<u64*>(ResolveAddress(address, 16))) { *word = 0; command.x[7] = 1; Recording(c->x[0]).has_flags = true; }
 }
 NVN_COMMAND(ResetCounter)
 NVN_COMMAND(SetTiledCacheAction)
@@ -962,6 +991,7 @@ NATIVE("nvnCommandBufferSetRenderEnableConditional") {
         if (!part.flags.count(address)) { if (x == 1 && y == 0 && !part.samples.count(address)) part.flags.insert(address); else return; }
     }
     command.x[7] = ((x == y) == (command.x[0] == 0)) ? 1 : 2; // (decided: 1 drawn, 2 skipped)
+    Recording(c->x[0]).has_flags = true;
     { static std::atomic<u64> n{0}, hits{0}; if (command.x[7]) ++hits; if (++n % 20000 == 0 && std::getenv("OOT_FLAG_TRACE")) RT_LOG("flags: %llu of %llu conditions on flag words decided at record", (unsigned long long)hits.load(), (unsigned long long)n.load()); }
 }
 NATIVE("nvnCommandBufferReportValue") { Record(c, Op::ReportValue); }
@@ -1039,7 +1069,8 @@ NATIVE("nvnCommandBufferBindColorState") { auto& op = Record(c, Op::BindColorSta
 NATIVE("nvnCommandBufferBindDepthStencilState") { auto& op = Record(c, Op::BindDepthStencilState); Capture(op, c->x[1], 8); }
 NATIVE("nvnCommandBufferBindMultisampleState") { auto& op = Record(c, Op::BindMultisampleState); Capture(op, c->x[1], 24); }
 NATIVE("nvnCommandBufferBindPolygonState") { auto& op = Record(c, Op::BindPolygonState); Capture(op, c->x[1], 4); }
-NATIVE("nvnCommandBufferCallCommands") { auto& op = Record(c, Op::CallCommands); Capture(op, c->x[2], c->x[1] * 8); }
+NATIVE("nvnCommandBufferCallCommands") { auto& op = Record(c, Op::CallCommands); Capture(op, c->x[2], c->x[1] * 8);
+    CommandList& list = Recording(c->x[0]); list.calls.push_back(u32(list.commands.size() - 1)); }
 NATIVE("nvnCommandBufferCopyCommands") {
     auto& destination=Recording(c->x[0]).commands;
     std::lock_guard lock{lists_mutex};
