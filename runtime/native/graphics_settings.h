@@ -68,6 +68,10 @@ struct Settings {
     int output_height = 0; // the picture the game draws: 0 its own 2560x1440, else the height (1080, 1800, 2160); read at start
     int audio_device = 0; // the sound output: 0 the system's default, n the n-th playback device listed (read at start)
     int game_speed = 100;    // the Hacks tab: the game's speed, percent (25..300)
+    int foliage_distance = 100; // how far bushes and other scattered foliage are drawn, percent of the game's (25..400)
+    int grass_density = 100;    // how much grass is drawn, percent of the game's (0..300)
+    int shadow_distance = 100;  // how far the sun's and characters' shadows reach, percent of the game's (25..400)
+    int contact_shadows = 1;    // the short screen-space shadows where things touch: 1 on (the game's), 0 off
     int occlusion = 0;       // the game's occlusion tests: 0 everything counts as visible (default), 1 counted on the GPU (at start; can flicker)
 };
 

@@ -52,6 +52,66 @@ bool Switch(const char* name, bool otherwise) { const char* e = std::getenv(name
 // is set, and nothing on that path sets it: it kept the dynamic path's last scale. Site 1 asks for the recompute while
 // the scale in use is not the chosen one; site 2 clears the flags (+0xe20 bits 3, 4) that put a hard-coded 0.75 / 0.5 in
 // its place.
+// ---- how far foliage and shadows are drawn (Detail: Foliage Distance, Grass Density, Shadow Distance, Contact Shadows) ---
+// The game keeps these as plain numbers in objects reached from three roots: the foliage system's two parameter
+// blocks (eight distances each) and its grass amount, the sun's shadow range (160 m), the characters' shadow ranges
+// (30 m and 25 m) and the bit that turns the contact shadows' pass on. Once a frame, from the head of the frame's
+// render setup (site 1's function), each is set to the game's own value times the chosen percentage. The game's value
+// is read when the object is first seen, and again whenever the game itself writes it (a new place, a cutscene), so
+// nothing compounds; every object is recognised by its class before it is touched. Nothing is read or written while
+// every row stands at the game's value and none was changed in this run. Where the numbers are and how the objects
+// hang together was found by other ports of this game for this same version (GPL-3); the code is this runtime's.
+namespace scenedetail {
+struct Scaled { u64 at = 0; int count = 0; float game[8]{}; float last = 0; bool valid = false; };
+void Apply(Scaled& s, u64 at, int count, float scale) {
+    if (!s.valid || s.at != at || Load<float>(at) != s.last) { s.at = at; s.count = count; s.valid = true;
+        for (int i = 0; i < count; ++i) s.game[i] = Load<float>(at + 4 * i); }
+    for (int i = 0; i < s.count; ++i) { const float v = s.game[i] * scale; if (Load<float>(at + 4 * i) != v) Store<float>(at + 4 * i, v); }
+    s.last = Load<float>(at);
+}
+// The object a slot points to, when it is of the class whose table is at `table`.
+u64 Linked(u64 slot, u64 table) {
+    if (!Readable(slot)) return 0;
+    const u64 object = Load<u64>(slot);
+    return Readable(object) && Load<u64>(object) == table ? object : 0;
+}
+void Frame() {
+    static const bool off = Switch("OOT_NO_SCENE_DETAIL", false); if (off) return;
+    const gfx::Settings& g = gfx::Current();
+    static bool active = false, contact_cleared = false;
+    if (!active && g.foliage_distance == 100 && g.grass_density == 100 && g.shadow_distance == 100 && g.contact_shadows) return;
+    active = true;
+    static Scaled foliage_a, foliage_b, grass, sun, characters;
+    const float F = g.foliage_distance / 100.0f, G = g.grass_density / 100.0f, S = g.shadow_distance / 100.0f;
+    const u64 holder_class = OOT_AT(0x4bf9010);
+    const u64 root = Linked(OOT_AT(0x4e22540), OOT_AT(0x4b24800));
+    const u64 sub = root ? Linked(root + 0xf0, OOT_AT(0x4b24a70)) : 0;
+    const u64 holder = sub ? Linked(sub + 0x2a90, holder_class) : 0;
+    const u64 foliage = holder ? Linked(holder + 0x150, OOT_AT(0x4b23228)) : 0;
+    if (foliage) {
+        const u64 a = Linked(foliage + 0x40, OOT_AT(0x4b235d0)), b = Linked(foliage + 0x48, OOT_AT(0x4b235d0));
+        if (a) Apply(foliage_a, a + 0x38, 8, F); else foliage_a.valid = false;
+        if (b) Apply(foliage_b, b + 0x38, 8, F); else foliage_b.valid = false;
+        Apply(grass, foliage + 0x68, 1, G);
+    } else foliage_a.valid = foliage_b.valid = grass.valid = false;
+    const u64 scene = Linked(OOT_AT(0x4e3e258), OOT_AT(0x4b895b0));
+    const u64 render = scene ? Linked(scene + 0x1e8, OOT_AT(0x4b8bc00)) : 0;
+    if (!render) { sun.valid = characters.valid = false; return; }
+    const u64 character = Linked(render + 0xba8, OOT_AT(0x4b8a3e8));
+    const u64 character_holder = character ? Linked(character + 0xc18, holder_class) : 0;
+    const u64 character_ranges = character_holder ? Linked(character_holder + 0x150, OOT_AT(0x4b86828)) : 0;
+    if (character_ranges) Apply(characters, character_ranges + 0x90, 2, S); else characters.valid = false;
+    const u64 shadow = Linked(render + 0xb30, OOT_AT(0x4b8a0a8));
+    if (shadow) Apply(sun, shadow + 0xb4, 1, S); else sun.valid = false;
+    const u64 screen = Load<u64>(render + 0xc08);
+    if (Readable(screen)) {
+        const u8 flags = Load<u8>(screen + 0x318);
+        if (!g.contact_shadows && (flags & 1)) { Store<u8>(screen + 0x318, flags & ~1); contact_cleared = true; }
+        else if (g.contact_shadows && contact_cleared) { Store<u8>(screen + 0x318, flags | 1); contact_cleared = false; }
+    }
+}
+} // namespace scenedetail
+
 void ScaleApply(Cpu* c) {
     if (!oot_fixed_resolution) return;
     const u64 module = c->x[20];
@@ -901,7 +961,7 @@ void Sleep(Cpu* c, unsigned long long target) {
 
 extern "C" void oot_site(Cpu* c, int id) {
     switch (id) {
-    case 1: ScaleApply(c); break;
+    case 1: scenedetail::Frame(); ScaleApply(c); break;
     case 2: if (oot_fixed_resolution) c->x[8] &= ~0x18ull; break;
     case 3: ShadowSize(c); break;
     case 4: FieldOfView(c); break;
