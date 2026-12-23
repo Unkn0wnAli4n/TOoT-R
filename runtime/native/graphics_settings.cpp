@@ -125,11 +125,11 @@ Settings PresetValues(int preset) {
     s.show_fps = current.show_fps; s.ai_upscaler = current.ai_upscaler; s.volume = current.volume; // (and what is not about quality)
     s.aspect = current.aspect; s.fov = current.fov; s.text_speed = current.text_speed; s.camera_speed = current.camera_speed; s.mute_background = current.mute_background; s.occlusion = current.occlusion; s.skip_opening = current.skip_opening; s.cycle_items = current.cycle_items; s.pause_background = current.pause_background; s.hud_edges = current.hud_edges; s.hdr = current.hdr; s.upscaler = current.upscaler; s.dlss_model = current.dlss_model; s.upscale_quality = current.upscale_quality; s.cheat_health = current.cheat_health; s.cheat_rupees = current.cheat_rupees; s.cheat_magic = current.cheat_magic; s.game_speed = current.game_speed; s.audio_device = current.audio_device; s.output_height = current.output_height; s.gpu = current.gpu; s.low_latency = current.low_latency; s.text_size = current.text_size; s.fps_corner = current.fps_corner; s.language = current.language; s.move_speed = current.move_speed; s.autosave = current.autosave; s.damage_taken = current.damage_taken; s.frame_gen = current.frame_gen; s.frame_gen_by = current.frame_gen_by; s.smooth_motion = current.smooth_motion; s.hdr_peak = current.hdr_peak; s.hdr_paper = current.hdr_paper; s.hdr_boost = current.hdr_boost;
     switch (preset) {
-    // (Low and the Steam Deck also draw less far: half the grass, shadows and object detail, foliage at three
+    // (Low and the Steam Deck also draw less far: half the grass and the shadows' reach, foliage at three
     // quarters, no contact shadows; Medium three quarters of the grass and the shadows' reach. The other presets
     // leave those rows at the game's values.)
     case PresetLow:    s.handheld = 1; s.frame_cap = 30; s.filtering = 1; s.texture_detail = 1; s.texture_memory = 1; s.render_scale = 50; s.upscaler = 7; s.shadow_quality = 1024; s.foliage_shadows = 0;
-                       s.grass_density = 50; s.foliage_distance = 75; s.shadow_distance = 50; s.contact_shadows = 0; s.object_detail = 50; break;
+                       s.grass_density = 50; s.foliage_distance = 75; s.shadow_distance = 50; s.contact_shadows = 0; break;
     case PresetMedium: s.handheld = 1; s.frame_cap = 60; s.filtering = 2; s.texture_detail = 2; s.texture_memory = 1;
                        s.grass_density = 75; s.shadow_distance = 75; break;
     case PresetHigh:   s.handheld = 0; s.frame_cap = 60; s.filtering = 5; s.texture_detail = 3; s.texture_memory = 0; break;
@@ -138,7 +138,7 @@ Settings PresetValues(int preset) {
     // grass in them, 40 frames a second - set the Deck's screen to 40 Hz or 80 Hz with it)
     case PresetDeck:   s.handheld = 1; s.frame_cap = 40; s.filtering = 2; s.texture_detail = 2; s.texture_memory = 1; s.render_scale = 50;
                        s.upscaler = 7; s.shadow_quality = 1024; s.foliage_shadows = 0; s.upscaling = 3; s.sharpness = 25;
-                       s.grass_density = 50; s.foliage_distance = 75; s.shadow_distance = 50; s.contact_shadows = 0; s.object_detail = 50; break;
+                       s.grass_density = 50; s.foliage_distance = 75; s.shadow_distance = 50; s.contact_shadows = 0; break;
     default: break; // Original: the game's own (dynamic resolution, its filtering, 60)
     }
     return s;

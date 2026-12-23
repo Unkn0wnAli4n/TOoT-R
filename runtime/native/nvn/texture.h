@@ -49,6 +49,9 @@ struct Texture : std::enable_shared_from_this<Texture> {
     u64 registered_frame = 0;  // (when the game registered it for sampling)
     u64 upload_frame = 0; // (OOT_REUPLOAD_TEXTURES diagnostic)
     u64 used_frame = 0; // (the frame EnsureImage last ran for it)
+    // The last frame a draw went into it as a target, and the last one before that frame (render.cpp: a target the
+    // game draws into every frame, against one it draws once and keeps).
+    u64 drawn_frame = 0, drawn_before = 0; // (read and written with relaxed atomic builtins: resolve threads)
     u32 upload_sequence = 0, checked_sequence = 0; // CPU-write tracking (ArmTextureMemory)
     u64 content_hash = 0, hash_frame = 0;          // (where pages cannot be protected: the contents' hash at upload)
     bool decoded_astc = false;

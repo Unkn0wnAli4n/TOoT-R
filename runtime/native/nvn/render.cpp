@@ -1357,6 +1357,7 @@ struct Pipeline {
     // Mesh fallback: the task and mesh programs' compute pipelines (set before `pipeline`, which is then the generated
     // vertex stage's and the fragment program's), the task program's threads a workgroup, its payload words.
     bool fallback=false;VkPipeline task_compute=VK_NULL_HANDLE,mesh_compute=VK_NULL_HANDLE;u32 fallback_task_threads=0,fallback_payload_words=0,fallback_record_words=0;
+    bool waited_kept=false; // (the same for a draw into a target the game keeps; the executor's)
     bool waited=false; // a draw has waited for this pipeline once (the executor's: see Draw, draws shading over a depth pre-pass)
     std::vector<ShaderVariant*> shaders;
     std::vector<VkDescriptorSetLayoutBinding> bindings;
@@ -3098,13 +3099,43 @@ void Draw(const Command& command) {
                 while(!pipeline.pipeline.load(std::memory_order_acquire)&&std::chrono::steady_clock::now()<deadline)std::this_thread::sleep_for(std::chrono::microseconds(200));
                 const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-from).count();hitch.pipeline_wait+=ms/1000;
                 static u32 told=0;if(ms>20&&told++<40)RT_LOG("waited %.0f ms for the pipeline of a draw shading over its depth pre-pass (fragment program %#llx)",ms,(unsigned long long)((*tls_state).stages[1].shader?(*tls_state).stages[1].shader->address:0));}}
+        // A draw left out while its pipeline compiles is made up for only where the game draws the same thing again in
+        // the next frame: the scene's own targets, drawn over whole every frame. A piece drawn once into a target the
+        // game keeps (a tile of a shadow or terrain cache, a decal, an icon) would stay missing until the area is
+        // loaded again: such a draw waits for its pipeline instead. It is one when a target was not drawn into in the
+        // frame before, or the draw's viewport or scissor covers less than nine tenths of it. The rule is from other
+        // ports of this game. OOT_KEPT_TARGET_WAIT_MS=<ms> (default 1500, once a pipeline; 0: left out as before).
+        if(!pipeline.pipeline.load(std::memory_order_acquire)&&pipeline.layout&&!pipeline.waited_kept){
+            static const u32 wait_ms=[]{const char* e=std::getenv("OOT_KEPT_TARGET_WAIT_MS");return e?(u32)std::atoi(e):1500u;}();
+            if(wait_ms){
+                const u64 now=CurrentFrameNumber();
+                const auto recent=[&](const Texture* t){const u64 d=__atomic_load_n(&t->drawn_frame,__ATOMIC_RELAXED);return d+1>=now&&(d<now||__atomic_load_n(&t->drawn_before,__ATOMIC_RELAXED)+1>=now);};
+                bool redrawn=true;u32 w=0,h=0;const Texture* first=nullptr;
+                for(u32 i=0;i<(*tls_state).color_count;++i)if((*tls_state).targets.colors[i]){const Texture* t=HostTexture((*tls_state).targets.colors[i]);if(!t)continue;redrawn&=recent(t);
+                    if(!first){first=t;w=std::max(1u,t->width>>(*tls_state).targets.color_views[i].levels_base);h=std::max(1u,t->height>>(*tls_state).targets.color_views[i].levels_base);}}
+                if((*tls_state).targets.depth)if(const Texture* t=HostTexture((*tls_state).targets.depth)){redrawn&=recent(t);if(!first){first=t;w=t->width;h=t->height;}}
+                if(first&&redrawn){const float fw=w*0.9f,fh=h*0.9f;const auto& vp=(*tls_state).viewport;const auto& sc=(*tls_state).scissor;
+                    if(std::fabs(vp.width)<fw||std::fabs(vp.height)<fh||(float)sc.extent.width<fw||(float)sc.extent.height<fh)redrawn=false;}
+                if(first&&!redrawn){
+                    if(resolve_worker){RESOLVE_BAIL();return;} // (the executor waits)
+                    pipeline.waited_kept=true;PipelineWorkers().Urgent(&pipeline);
+                    const auto from=std::chrono::steady_clock::now();const auto deadline=from+std::chrono::milliseconds(wait_ms);
+                    while(!pipeline.pipeline.load(std::memory_order_acquire)&&std::chrono::steady_clock::now()<deadline)std::this_thread::sleep_for(std::chrono::microseconds(200));
+                    const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-from).count();hitch.pipeline_wait+=ms/1000;
+                    static std::atomic<u32> told{0};
+                    if(told++<40)RT_LOG("waited %.1f ms for the pipeline of a draw into a kept target (%ux%u format %u, last drawn at frame %llu, now %llu; viewport %.0fx%.0f, scissor %ux%u; fragment program %#llx)%s",
+                        ms,w,h,first->format,(unsigned long long)__atomic_load_n(&first->drawn_frame,__ATOMIC_RELAXED),(unsigned long long)now,(*tls_state).viewport.width,(*tls_state).viewport.height,
+                        (*tls_state).scissor.extent.width,(*tls_state).scissor.extent.height,(unsigned long long)((*tls_state).stages[1].shader?(*tls_state).stages[1].shader->address:0),
+                        pipeline.pipeline.load(std::memory_order_acquire)?"":": not there in time, left out");}}}
         if(!pipeline.pipeline.load(std::memory_order_acquire)){if(pipeline.layout)PipelineWorkers().Urgent(&pipeline);++stats.pending;++run_note.not_run;return;} // untranslatable, or still compiling (a draw wants it now: ahead of the others)
         // Anything that may flush runs before the descriptor set is written (below): a flush retires
         // the batch and resets the descriptor pool that set comes from.
         if(!resolve_worker&&gpu_counters.ready&&samples.enabled)EnsureCounterRings();
         if(!gpu_counters.ready&&samples.enabled&&samples.next==SampleCounter::Capacity){Flush();samples.next=0;}
-        depth=(*tls_state).targets.depth?HostTexture((*tls_state).targets.depth):nullptr;
-        for(u32 i=0;i<(*tls_state).color_count;++i)if((*tls_state).targets.colors[i]){colors[i]=HostTexture((*tls_state).targets.colors[i]);extent={std::max(1u,colors[i]->width>>(*tls_state).targets.color_views[i].levels_base),std::max(1u,colors[i]->height>>(*tls_state).targets.color_views[i].levels_base)};}
+        const auto drawn_now=[](Texture* t){const u64 now=CurrentFrameNumber();const u64 d=__atomic_load_n(&t->drawn_frame,__ATOMIC_RELAXED);
+            if(d!=now){__atomic_store_n(&t->drawn_before,d,__ATOMIC_RELAXED);__atomic_store_n(&t->drawn_frame,now,__ATOMIC_RELAXED);}}; // (see the kept targets above)
+        depth=(*tls_state).targets.depth?HostTexture((*tls_state).targets.depth):nullptr;if(depth)drawn_now(depth);
+        for(u32 i=0;i<(*tls_state).color_count;++i)if((*tls_state).targets.colors[i]){colors[i]=HostTexture((*tls_state).targets.colors[i]);if(colors[i])drawn_now(colors[i]);extent={std::max(1u,colors[i]->width>>(*tls_state).targets.color_views[i].levels_base),std::max(1u,colors[i]->height>>(*tls_state).targets.color_views[i].levels_base)};}
         if(!extent.width&&depth)extent={depth->width,depth->height};if(!extent.width){
             // Attachment-less draws (storage writes, queries) rasterize over the viewport area.
             extent={(u32)std::max(1.f,std::fabs((*tls_state).viewport.x)+std::fabs((*tls_state).viewport.width)),(u32)std::max(1.f,std::fabs((*tls_state).viewport.y)+std::fabs((*tls_state).viewport.height))};}
