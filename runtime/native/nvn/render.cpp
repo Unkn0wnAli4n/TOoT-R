@@ -5012,8 +5012,8 @@ void ReportSlowFrame(double ms){
     static u64 last_wait=FenceWaitNanoseconds();const u64 wait_now=FenceWaitNanoseconds();const double fence=(wait_now-last_wait)/1e6;last_wait=wait_now;
     extern std::atomic<u64> executor_idle_ns,executor_parked_ns;const double idle=executor_idle_ns.exchange(0)/1e6,parked=executor_parked_ns.exchange(0)/1e6;
     extern std::atomic<u64> image_make_ns_frame;const double made=image_make_ns_frame.exchange(0)/1e6;
-    if(ms>threshold)RT_LOG("slow frame %.0f ms: shader translation %.1f ms, pipeline waits %.1f ms (%llu draws skipped), texture uploads %.1f ms (%llu; staging %.1f, deswizzle %.1f, decode %.1f), image creation %.1f ms, fence waits %.1f ms, executor idle %.1f ms (a queue parked %.1f ms); pipeline lookups %.1f ms (shader modules %.1f ms)",
-        ms,hitch.translate*1000,hitch.pipeline_wait*1000,(unsigned long long)pending,up,(unsigned long long)n,st,sw,dc,made,fence,idle,parked,hitch.lookup*1000,hitch.module*1000);
+    if(ms>threshold)RT_LOG("slow frame %.0f ms (frame %llu): shader translation %.1f ms, pipeline waits %.1f ms (%llu draws skipped), texture uploads %.1f ms (%llu; staging %.1f, deswizzle %.1f, decode %.1f), image creation %.1f ms, fence waits %.1f ms, executor idle %.1f ms (a queue parked %.1f ms); pipeline lookups %.1f ms (shader modules %.1f ms)",
+        ms,(unsigned long long)CurrentFrameNumber(),hitch.translate*1000,hitch.pipeline_wait*1000,(unsigned long long)pending,up,(unsigned long long)n,st,sw,dc,made,fence,idle,parked,hitch.lookup*1000,hitch.module*1000);
     hitch={};
 }
 u32 TakePrewarmHits(){return prewarm_hits.exchange(0);}
