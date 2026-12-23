@@ -93,22 +93,34 @@ void TimedNativeCall(int index, Cpu* c) {
     if (!window) { timed_original[index](c); return; }
     const auto clock = [] { return (long long)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
     static thread_local std::string lines;
+    // (and, as "#n thread name calls microseconds" lines, each native's calls and time on the thread over the window,
+    // short calls included; the two clock readings are some 20 ns of each call's time)
+    struct Sums { u64 ns[TimedNatives]{}; u32 calls[TimedNatives]{}; bool any = false; };
+    static thread_local Sums* sums = new Sums;
+    const auto name = [](char* n, size_t size) { n[0] = 0;
+#ifdef __linux__
+        pthread_getname_np(pthread_self(), n, size);
+#endif
+        for (char* ch = n; *ch; ++ch) if (*ch == ' ') *ch = '_';
+        if (!n[0]) { n[0] = '?'; n[1] = 0; } };
     const long long t0 = clock(), since = t0 / 1000 - window;
     if (since < 0 || since > 100000) {
-        if (since > 300000 && !lines.empty()) { static std::mutex m; std::lock_guard l{m};
+        if (since > 300000 && (!lines.empty() || sums->any)) {
+            char n[32], line[256]; name(n, sizeof n);
+            for (int i = 0; i < TimedNatives; ++i) if (sums->calls[i]) {
+                std::snprintf(line, sizeof line, "#n %s %s %u %.1f\n", n, timed_name[i], sums->calls[i], sums->ns[i] / 1000.0); lines += line; }
+            *sums = {};
+            static std::mutex m; std::lock_guard l{m};
             if (FILE* f = std::fopen(std::getenv("OOT_GUEST_TIMELINE"), "a")) { std::fwrite(lines.data(), 1, lines.size(), f); std::fclose(f); }
             lines.clear(); }
         timed_original[index](c); return; }
     const u64 caller = c->x[30];
     timed_original[index](c);
     const long long t1 = clock();
+    sums->ns[index] += u64(t1 - t0); ++sums->calls[index]; sums->any = true;
     if (t1 - t0 < 2000) return;
-    char n[32] = {}, line[256];
-#ifdef __linux__
-    pthread_getname_np(pthread_self(), n, sizeof n);
-#endif
-    for (char& ch : n) if (ch == ' ') ch = '_';
-    std::snprintf(line, sizeof line, "%s %.1f %.1f n:%s %#llx 0 0 0 0\n", n[0] ? n : "?", t0 / 1000.0 - window, t1 / 1000.0 - window, timed_name[index], (unsigned long long)caller);
+    char n[32], line[256]; name(n, sizeof n);
+    std::snprintf(line, sizeof line, "%s %.1f %.1f n:%s %#llx 0 0 0 0\n", n, t0 / 1000.0 - window, t1 / 1000.0 - window, timed_name[index], (unsigned long long)caller);
     lines += line;
 }
 template <int I> void TimedNative(Cpu* c) { TimedNativeCall(I, c); }
