@@ -133,6 +133,17 @@ BLOCK_SITES = (  # (block start, id)
     # each ldset that hands out work through P's masks (+0x1d0 to +0x208; P kept at x29-0x60)
     (0x79a00, 128), (0x79958, 129), (0x799b8, 129), (0x799d8, 129), (0x7a398, 129), (0x7a6a8, 129), (0x7a6b4, 129),
     (0x7a6c8, 129), (0x7a6ec, 129), (0x7a718, 129), (0x7a73c, 129), (0x7a9f0, 129), (0x7b02c, 129),
+    # Object Detail: the eight places where a model's level of detail is chosen from its distance. At each, the
+    # instruction after the load of the model's own LOD scale (ldr s, [model, #0x44]: 131-138) and after the load of the
+    # frame's distance scale (ldr s, [render, #0xd90]: 139-146); which registers hold them is engine_hooks.cpp's table.
+    # The places are from other ports of this game for this version.
+    (0x7f0bc, 131), (0x84dd4, 132), (0x875e0, 133), (0x1215484, 134), (0x31d4b58, 135), (0x31d50f0, 136), (0x3628b90, 137), (0x3698820, 138),
+    (0x7f024, 139), (0x84d40, 140), (0x87548, 141), (0x12153f0, 142), (0x31d4a98, 143), (0x31d5028, 144), (0x3628afc, 145), (0x3698764, 146),
+    # Skip Cutscenes: the event manager's tick of a running event, after the load of its node's flags into w8
+    # (ldr w8, [x19, #0xb8]; the event's player in x23) and before the test of bit 2, the node's own skip; and the
+    # instrument's note-wait action's tick after the load of its flags byte (ldrb w8, [x0, #0x18]; x0 the action, its
+    # input kind at +0x20). Both places are from other ports of this game for this version.
+    (0x3b4bf60, 147), (0x288929c, 148),
 )
 CALL_SITES = ((0x436910, 30), (0x436da4, 31), (0x436f1c, 32), (0x437098, 33), (0xa7ca9c, 34),
               (0x3b5b440, 35), (0xb523ac, 36),  # the Graphics module heap being made (its size in x0), and the heap made of its rest  # (the call's return address, id)
@@ -172,7 +183,7 @@ FEATURES = (
     ((87, 88), "Damage Taken and Infinite Health"), ((89, 92), "Movement Speed"), ((93, 94), "sound above 60 frames a second"),
     ((95, 98), "the Cheats tab's tools (teleport, flight, free camera, ...)"), ((99, 99), "the Autosave switch"),
     ((101, 106), "Output Resolution"), ((107, 115), "correct game logic above 60 frames a second"),
-    ((116, 116), "texture heap repacking once a second"), ((117, 117), "steady preloading of the next map"), ((118, 119), "the fixes of two crashes (an invalid resource handle, a full lock-free queue)"), ((120, 122), "correct cloth, companion and camera above 60 frames a second"), ((123, 125), "a smaller far shadow map of the towns on cards under 7 GB"), ((126, 126), "steady character shadow map sizes"), ((127, 127), "the fix of a crash entering the adult Lost Woods"), ((128, 130), "idle job threads waiting for work instead of polling")
+    ((116, 116), "texture heap repacking once a second"), ((117, 117), "steady preloading of the next map"), ((131, 146), "Object Detail"), ((147, 148), "Skip Cutscenes"), ((118, 119), "the fixes of two crashes (an invalid resource handle, a full lock-free queue)"), ((120, 122), "correct cloth, companion and camera above 60 frames a second"), ((123, 125), "a smaller far shadow map of the towns on cards under 7 GB"), ((126, 126), "steady character shadow map sizes"), ((127, 127), "the fix of a crash entering the adult Lost Woods"), ((128, 130), "idle job threads waiting for work instead of polling")
 )
 
 
@@ -237,10 +248,13 @@ def hooks(gen, found=None):
             if len(hits) == 1:
                 s = pattern.sub(lambda m: "%soot_call(c, %s, %d); goto L_%x;" % (m.group(1), m.group(2) if m.group(2) else "0x%sULL" % m.group(3), ident, ret_at), s, 1); n += 1; placed.add(ident)
         for off, ident in ret + head:
-            top = "void main_%x(Cpu* c) {\n" % (BASE + off)
-            where = s.find(top)
-            if where < 0:
+            # (a function's head as the recompiler writes it: "Cpu* c", or "RT_CPU_OWN c" since the game's code is
+            # built with the promise that its memory is never a Cpu. Looked for in the first form only, every hook at
+            # a function's head or returns was left out without a word that it was this.)
+            top = next((t for t in ("void main_%x(RT_CPU_OWN c) {\n" % (BASE + off), "void main_%x(Cpu* c) {\n" % (BASE + off)) if t in s), None)
+            if top is None:
                 continue
+            where = s.find(top)
             if (off, ident) in head:
                 s = s[:where + len(top)] + "    if (oot_fn(c, %d)) return;\n" % ident + s[where + len(top):]; n += 1; placed.add(ident)
             else:
@@ -254,8 +268,10 @@ def hooks(gen, found=None):
             open(path, "w").write(s.replace('#include "ops.h"\n', '#include "ops.h"\n' + HOOK_DECL, 1))
             done += n
     unplaced = sorted(set(i for _, i in block + call + ret + head + tail if i not in placed)) + sorted(i for _, _, i in jump if i not in placed)
-    if found is None and (done != want or absent):
-        sys.exit("oot_patches: %d of %d engine hook sites were found" % (done, want))
+    # (the version the sites were written for has every one of them: a hook left out there is this tool's fault)
+    reference = found is None or all(k == v for k, v in found.items())
+    if reference and (done != want or absent or unplaced):
+        sys.exit("oot_patches: %d of %d engine hook sites were placed in the reference version (not placed: %s)" % (done, want, ", ".join(str(i) for i in sorted(set(absent + unplaced)))))
     print("oot_patches: %d engine hook sites" % done)
     missing = sorted(set(absent + unplaced))
     if missing:
