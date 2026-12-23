@@ -530,8 +530,12 @@ void EndPass() {
 
 void FlushHeldClears(); // (batch lock held)
 // Opens the batch command buffer, or orders the next work after everything recorded so far.
+u64 era = 1;              // (see PassDepends: the current era; one begins at every barrier over everything)
+bool era_unknown = false; // (something in it wrote memory through a shader, or was not a draw)
+void NewEra() { ++era; era_unknown = false; }
 void BeginWork() {
     auto& vk = Vk();
+    NewEra(); era_unknown = work_kind != 2; // (a pass begins a clean era; other work writes what is not tracked, so what follows it depends on it)
     if (!held_clears.empty() && !draw_begin_pending) FlushHeldClears(); // (a draw pass's own: its begin takes them)
     ++record_serial;
     ++other_serial;
@@ -628,7 +632,54 @@ bool PassOpenWithKey(const std::vector<u64>& key) {
     return batch.cmd && batch.pass_open && batch.pass_key == key && !GpuProfiling();
 }
 
-void NoteUnorderedWork() { std::lock_guard lock{BatchMutex()}; unsynced.unknown = true; }
+void NoteUnorderedWork() { std::lock_guard lock{BatchMutex()}; unsynced.unknown = true; era_unknown = true; }
+
+// ---- which passes depend on what was drawn since the last barrier over everything ----
+// Per texture, the last "era" (the stretch between two such barriers) in which it was a pass's target, and in which a
+// draw sampled it. A pass depends on nothing recorded in the current era when only draws were recorded in it, none
+// of them wrote memory through a shader, its targets were neither drawn into nor sampled in it, and no draw of the
+// pass samples a texture drawn into in it (but its own targets: the feedback rules in Draw).
+namespace {
+struct Era { const void* texture = nullptr; u64 written = 0, sampled = 0; };
+Era eras[4096];
+Era& EraOf(const void* texture) {
+    for (u32 i = (u32)((reinterpret_cast<u64>(texture) >> 4) * 0x9E3779B97F4A7C15ull >> 52);; i = (i + 1) & 4095) {
+        Era& e = eras[i];
+        if (e.texture == texture) return e;
+        if (!e.texture || (e.written != era && e.sampled != era)) { e = {texture, 0, 0}; return e; } // (free, or of an old era: taken over)
+    }
+}
+// OOT_PASS_DEPS=0: every pass begins with a barrier over everything, as before; 1: not the ones that depend on nothing
+// in the era; 2: nor those whose targets were only drawn into in it (draws into the same targets are in order as it is).
+// 2 on NVIDIA's driver, where it was measured (RTX 4070, the Market at 4K: 37 of 127 such barriers a frame gone, the
+// GPU's time 10.70 ms a frame for 10.95; a barrier costs it 6-7 us whatever it orders) and where the picture is the
+// same even with no barrier at all; 0 elsewhere until it has been seen to draw right there.
+int PassDeps() {
+    static const int level = [] { const char* e = std::getenv("OOT_PASS_DEPS"); return e ? std::atoi(e) : Vk().properties.vendorID == 0x10DE ? 2 : 0; }();
+    return level;
+}
+// The draw noted samples what the era drew into (other than its own pass's targets).
+bool TouchSamplesEra();
+struct Touch { const void* reads[16]; u32 read_count = 0; const void* targets[9]; u32 target_count = 0; bool unknown = true, set = false; } touch;
+u64 stat_dep_begins = 0, stat_dep_free = 0, stat_dep_mid = 0, stat_dep_why[6]{};
+bool TouchIsTarget(const void* t) { for (u32 i = 0; i < touch.target_count; ++i) if (touch.targets[i] == t) return true; return false; }
+// The pass about to begin, by the touch noted for its first draw: 0 when it depends on nothing of this era.
+int PassDepends() {
+    if (!touch.set || touch.unknown) return 1;
+    if (era_unknown) return 2;
+    for (u32 i = 0; i < touch.target_count; ++i) { const Era& e = EraOf(touch.targets[i]); if (e.sampled == era) return 3; if (e.written == era && PassDeps() < 2) return 5; }
+    for (u32 i = 0; i < touch.read_count; ++i) if (EraOf(touch.reads[i]).written == era && !TouchIsTarget(touch.reads[i])) return 4;
+    return 0;
+}
+}
+namespace { bool TouchSamplesEra() { for (u32 i = 0; i < touch.read_count; ++i) if (EraOf(touch.reads[i]).written == era && !TouchIsTarget(touch.reads[i])) return true; return false; } }
+void NoteDrawTouch(const void* const* reads, u32 read_count, const void* const* targets, u32 target_count, bool unknown) {
+    touch.unknown = unknown || read_count > 16 || target_count > 9;
+    touch.read_count = touch.unknown ? 0 : read_count; touch.target_count = std::min(target_count, 9u);
+    for (u32 i = 0; i < touch.read_count; ++i) touch.reads[i] = reads[i];
+    for (u32 i = 0; i < touch.target_count; ++i) touch.targets[i] = targets[i];
+    touch.set = true;
+}
 
 void PassDraw(const std::vector<u64>& key, const std::function<void(VkCommandBuffer)>& begin,
               const std::function<void(VkCommandBuffer)>& draw, u64 profile_key, const PassAccess* access,
@@ -642,8 +693,12 @@ void PassDraw(const std::vector<u64>& key, const std::function<void(VkCommandBuf
         return;
     }
     if (!held_clears.empty() && (held_key != key || (batch.pass_open && batch.pass_key == key))) FlushHeldClears(); // (not prepared for this pass)
+    // (a draw of the open pass samples what an earlier pass of this era drew, and no barrier lies between them: the
+    // pass ends here and begins again after one)
+    bool split = false;
+    if (PassDeps() && batch.cmd && batch.pass_open && batch.pass_key == key && touch.set && !touch.unknown && TouchSamplesEra()) { EndPassLocked(); split = true; ++stat_dep_mid; }
     if (!batch.cmd || !batch.pass_open || batch.pass_key != key) {
-        if (batch.cmd && !batch.pass_open && batch.light_only && batch.ended_pass_key == key) {
+        if (!split && batch.cmd && !batch.pass_open && batch.light_only && batch.ended_pass_key == key) {
             // Same attachments as the pass that just ended, with only light work in between:
             // order attachment accesses across the two instances, without draining everything.
             VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -672,7 +727,12 @@ void PassDraw(const std::vector<u64>& key, const std::function<void(VkCommandBuf
                 vkCmdPipelineBarrier(batch.cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
                                      VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
                 batch.light_only = false;
-            } else { work_kind = 2; draw_begin_pending = true; BeginWork(); }
+            } else {
+                const int why = !PassDeps() || !batch.cmd ? 1 : split ? 4 : PassDepends(); // (no batch open: BeginWork opens it)
+                ++stat_dep_begins; ++stat_dep_why[why];
+                if (!why) { EndPassLocked(); ++record_serial; ++other_serial; ++stat_dep_free; } // (depends on nothing since the last barrier over everything: none)
+                else { work_kind = 2; draw_begin_pending = true; BeginWork(); }
+            }
         }
         if (batch.hoist_live) { if (batch.hoist_pass_begun) batch.hoist_live = false; else batch.hoist_pass_begun = true; } // (the split's own pass, once)
         if (batch_trace_fd >= 0) TraceItem('p', profile_key);
@@ -682,11 +742,19 @@ void PassDraw(const std::vector<u64>& key, const std::function<void(VkCommandBuf
         batch.pass_open = true;
         batch.pass_key = key;
     }
+    if (touch.set) { // (this draw's marks in the era; a draw sampling what the era drew into, in a pass begun without a barrier, would have to split it)
+        if (touch.unknown) era_unknown = true;
+        else {
+            for (u32 i = 0; i < touch.read_count; ++i) EraOf(touch.reads[i]).sampled = era;
+            for (u32 i = 0; i < touch.target_count; ++i) EraOf(touch.targets[i]).written = era;
+        }
+        touch.set = false;
+    } else era_unknown = true;
     if (async) PushAsync({async, packet, batch.cmd, other_serial});
     else { DrainAsync(4); draw(batch.cmd); }
     ++record_serial;
     static const bool tracking = std::getenv("OOT_PASS_HAZARDS") != nullptr;
-    if (tracking) { if (access) unsynced.Add(*access); else unsynced.unknown = true; }
+    if (tracking) { if (access) unsynced.Add(*access); else unsynced.unknown = true; era_unknown = true; }
 }
 
 u64 RecordSerial() { std::lock_guard lock{BatchMutex()}; return record_serial; }
@@ -700,7 +768,7 @@ bool ImmediateUnordered(const std::function<void(VkCommandBuffer)>& record, u64 
     only_draws_since_full = false;
     batch.hoist_live = false;
     batch.light_only = false;
-    unsynced.unknown = true;
+    unsynced.unknown = true; era_unknown = true;
     record(batch.cmd);
     ++record_serial;
     ++other_serial;
@@ -717,7 +785,7 @@ void ImmediateLight(const std::function<void(VkCommandBuffer)>& record) {
     batch.hoist_live = false;
     if (batch_trace_fd >= 0) TraceItem('l', TraceCaller(__builtin_return_address(0)));
     EndPassLocked();
-    unsynced.unknown = true;
+    unsynced.unknown = true; era_unknown = true;
     ++record_serial;
     ++other_serial;
     batch.light_only = light;
@@ -825,6 +893,10 @@ std::atomic<u64> flush_count{0};
 u64 FlushCount() { return flush_count.load(); }
 void ReportDeviceAhead();
 void ReportBatchStats() {
+    { static const bool deps = std::getenv("OOT_PASS_DEPS_STATS") != nullptr; // (diagnostic: what the passes' beginnings were decided on)
+      if (deps) RT_LOG("passes begun a frame (not reopened): %.1f; %.1f without a barrier (the others: %.1f not known or off, %.1f after other work, %.1f targets sampled, %.1f targets drawn into, %.1f sample what was drawn); %.1f draws a frame split their pass",
+          stat_dep_begins / 300.0, stat_dep_free / 300.0, stat_dep_why[1] / 300.0, stat_dep_why[2] / 300.0, stat_dep_why[3] / 300.0, stat_dep_why[5] / 300.0, stat_dep_why[4] / 300.0, stat_dep_mid / 300.0);
+      stat_dep_begins = stat_dep_free = stat_dep_mid = 0; for (auto& w : stat_dep_why) w = 0; }
     if (stat_handoffs) { RT_LOG("passes left to the recorder to end: %.1f a frame", stat_handoffs / 300.0); stat_handoffs = 0; }
     RT_LOG("batch structure per frame: %.1f render passes (%.1f reopened cheaply, %.1f with a fragment-stage barrier), %.1f full barriers (%.1f compute dispatches recorded without one), %.1f other items",
            stat_passes / 300.0, stat_reopens / 300.0, stat_passes_relaxed / 300.0, stat_full_barriers / 300.0, stat_unordered / 300.0, stat_items / 300.0);

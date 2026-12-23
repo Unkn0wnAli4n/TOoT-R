@@ -62,6 +62,9 @@ u64 PendingWriteSerial();
 using AsyncDraw = void (*)(VkCommandBuffer, void* packet, u64 other_serial);
 constexpr unsigned AsyncDrawQueue = 512; // (draws queued at most)
 bool AsyncDrawsEnabled();
+// What the draw of the next PassDraw call touches (the caller's thread, right before it): the textures it samples and
+// its pass's targets; `unknown`: it writes memory through a shader, or more than that. See PassDraw's `deps`.
+void NoteDrawTouch(const void* const* reads, u32 read_count, const void* const* targets, u32 target_count, bool unknown);
 void PassDraw(const std::vector<u64>& key, const std::function<void(VkCommandBuffer)>& begin,
               const std::function<void(VkCommandBuffer)>& draw, u64 profile_key = 0, const PassAccess* access = nullptr,
               AsyncDraw async = nullptr, void* packet = nullptr);

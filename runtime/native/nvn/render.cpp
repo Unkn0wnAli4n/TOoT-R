@@ -2569,6 +2569,7 @@ struct DrawPacket {
     mkwvk::SkinnedDraw ls_skin;bool ls_skinned=false; // (a skinned model's draw: the upscalers' actor motion)
     u32 predicate;bool inverted;u8 mesh;/* (1: mesh shader stages; 2: the fallback's draw of the records) */u32 mesh_slot;/* (with 2: its command's slot) */bool colour_writes;u64 indirect_slot;VkQueryPool stats_pool;u32 sample_query;u64 checkpoint;
     // (a draw resolved ahead of its turn, see SegmentOutput: its render pass, for the executor to commit)
+    Texture* reads[14];u8 read_count;bool touch_unknown; /* (the textures it samples, for NoteDrawTouch; unknown: more than fit, or it writes storage) */
     std::array<Texture*,8> colors;Texture* depth_target;VkExtent2D extent;std::array<VkRenderingAttachmentInfo,8> attachments;VkRenderingAttachmentInfo da;u32 color_count;std::vector<u64> key;u64 profile_key;Pipeline* set_pipeline;std::vector<Texture*> to_general;bool end_pass_after;
     void OwnWrites(){
         size_t nb=0,ni=0;for(u32 i=0;i<write_count;++i){if(write_data[i].pBufferInfo)nb+=write_data[i].descriptorCount;else ni+=write_data[i].descriptorCount;}
@@ -3079,6 +3080,8 @@ void Draw(const Command& command) {
         pk.OwnWrites();pk.set_pipeline=pipeline.push?nullptr:&pipeline;
         if(fast)pk.to_general.clear();else pk.to_general=resolve_to_general;
         pk.end_pass_after=!fast&&descriptor_writes;
+        pk.read_count=0;pk.touch_unknown=descriptor_writes;for(auto* t:descriptor_reads){if(pk.read_count<14)pk.reads[pk.read_count++]=t;else pk.touch_unknown=true;}
+        for(const auto* shader:pipeline.shaders)pk.touch_unknown|=shader->compiled.global_stores;
         pk.colour_writes=false;for(u32 i=0;i<(*tls_state).color_count;++i)pk.colour_writes|=colors[i]&&(((*tls_state).channel>>(i*4))&15);
         pk.colors=colors;pk.depth_target=depth;pk.extent=extent;pk.attachments=attachments;pk.da=da;pk.color_count=(*tls_state).color_count;pk.key=key;pk.profile_key=profile_key;
         resolve_out->items.push_back({0,0,&pk,false,0,false,0,0});++resolve_out->used;
@@ -3135,6 +3138,9 @@ void Draw(const Command& command) {
         const auto pass_cpu_start = profile_cpu ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         {std::array<VkImageView,8> views{};for(u32 i=0;i<(*tls_state).color_count;++i)views[i]=attachments[i].imageView;
          PrepareHeldClears(key,views.data(),(*tls_state).color_count,depth?da.imageView:VK_NULL_HANDLE,depth&&depth->info.depth,depth&&depth->info.stencil,extent);}
+        {const void* targets[9];u32 n=0;for(auto* c:colors)if(c)targets[n++]=c;if(depth)targets[n++]=depth;
+         bool unknown=descriptor_writes;for(const auto* shader:pipeline.shaders)unknown|=shader->compiled.global_stores;
+         NoteDrawTouch(reinterpret_cast<const void* const*>(descriptor_reads.data()),(u32)descriptor_reads.size(),targets,n,unknown);}
         PassDraw(key,[&](VkCommandBuffer cmd){
             begin(cmd);
             {std::array<VkImageView,8> views{};for(u32 i=0;i<(*tls_state).color_count;++i)views[i]=attachments[i].imageView;ApplyHeldClears(cmd,views.data(),(*tls_state).color_count,extent);}
@@ -4471,6 +4477,8 @@ void CommitResolvedDraw(DrawPacket& pk){
     static const bool async_enabled=AsyncDrawsEnabled();
     {std::array<VkImageView,8> views{};for(u32 i=0;i<pk.color_count;++i)views[i]=pk.attachments[i].imageView;
      PrepareHeldClears(pk.key,views.data(),pk.color_count,pk.depth_target?pk.da.imageView:VK_NULL_HANDLE,pk.depth_target&&pk.depth_target->info.depth,pk.depth_target&&pk.depth_target->info.stencil,pk.extent);}
+    {const void* targets[9];u32 n=0;for(auto* color:pk.colors)if(color)targets[n++]=color;if(pk.depth_target)targets[n++]=pk.depth_target;
+     NoteDrawTouch(reinterpret_cast<const void* const*>(pk.reads),pk.read_count,targets,n,pk.touch_unknown);}
     PassDraw(pk.key,[&](VkCommandBuffer cmd){
         for(auto* color:pk.colors)if(color&&color->layout!=VK_IMAGE_LAYOUT_GENERAL)Transition(cmd,*color,VK_IMAGE_LAYOUT_GENERAL);
         Texture* const depth=pk.depth_target;
