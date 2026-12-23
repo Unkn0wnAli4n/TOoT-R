@@ -342,6 +342,8 @@ const std::vector<InputRow>& KeyRows() {
         {"Mouse in Menus", &C::mouse_menus, {{"Off", 0}, {"On", 1}},
          "Over the game's own menus (the title, the pause menu, options, dialogs) the mouse becomes a pointer: move it over a button to choose it, click to confirm, right-click to go back, turn the wheel to move up and down a list. In play it goes back to the camera."},
         {"Mouse Buttons", &C::mouse_buttons, {{"Off", 0}, {"On", 1}}, "Whether the mouse's buttons and wheel press what they are bound to below."},
+        {"Ocarina Keys", &C::note_keys, {{"Off", 0}, {"1 to 5", 1}},
+         "While the ocarina waits for notes, the keys 1, 2, 3, 4 and 5 play its five notes from the lowest to the highest (the game's L, R, A, Y and X), a row under one hand. They do nothing else meanwhile; the keys bound to those buttons play as well."},
         {"Walk Mode", &C::walk_toggle, {{"Hold", 0}, {"Toggle", 1}}, "The Walk key slows the movement keys while held, or from one press to the next."},
         {"Walk Speed", &C::walk_speed, Percents({15, 25, 35, 45, 55, 65, 75, 90}), "How far the movement keys push the stick while walking."},
     };

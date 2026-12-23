@@ -149,9 +149,13 @@ void LinkSeen(u64 actor) { if (On() && tools::IsLinkActor(actor)) link_seen_ns.s
 // (148) the note-wait action's tick: w8 its flags byte (bit 1 while it runs), its kind at +0x20: 1 and 3 played freely,
 // 2 a song being taught, 7 a song game, 10 and 11 a melody recorded and played back
 void NoteWait(Cpu* c) {
-    if (!On() || !(c->x[8] & 2) || !Readable(c->x[0])) return;
+    if (!(c->x[8] & 2) || !Readable(c->x[0])) return;
     const u32 kind = Load<u32>(c->x[0] + 0x20);
-    if (kind == 1 || kind == 2 || kind == 3 || kind == 7 || kind == 10 || kind == 11) note_wait_ns.store(Now(), std::memory_order_relaxed);
+    if (kind == 1 || kind == 2 || kind == 3 || kind == 7 || kind == 10 || kind == 11) {
+        if (Now() - note_wait_ns.load(std::memory_order_relaxed) > 1'000'000'000) RT_LOG("the ocarina waits for notes (kind %u)", kind);
+        note_wait_ns.store(Now(), std::memory_order_relaxed);
+        input::note_wait_ms.store(Now() / 1'000'000, std::memory_order_relaxed); // (Ocarina Keys, hid.cpp)
+    }
 }
 // (147) an event's tick: its player in x23 (its name's address at +8), the node's flags in w8
 void Tick(Cpu* c) {

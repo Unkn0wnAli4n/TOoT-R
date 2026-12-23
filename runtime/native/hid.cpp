@@ -185,7 +185,18 @@ NpadState ReadPad(u32 id, u32 requested_style) {
         return false;
     };
     const auto down = [&](int action) { return key_down(cfg.key[action][0]) || key_down(cfg.key[action][1]) || pad_down(cfg.pad[action][0]) || pad_down(cfg.pad[action][1]); };
-    for (int bit = 0; bit < input::ButtonCount; ++bit) set(bit, down(bit));
+    // Ocarina Keys: while the ocarina waits for notes, 1 to 5 are its notes from the lowest to the highest (the game's
+    // L, R, A, Y, X; its own prompt lists them in another order) and nothing else.
+    const long long poll_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    const bool notes = cfg.note_keys && focused && poll_ms - input::note_wait_ms.load(std::memory_order_relaxed) < 250;
+    static constexpr int note_action[5] = {input::L, input::R, input::A, input::Y, input::X};
+    const auto note_key = [&](int code) { return notes && code >= SDL_SCANCODE_1 && code <= SDL_SCANCODE_5; };
+    const auto bound_down = [&](int action) {
+        return (!note_key(cfg.key[action][0]) && key_down(cfg.key[action][0])) || (!note_key(cfg.key[action][1]) && key_down(cfg.key[action][1])) ||
+               pad_down(cfg.pad[action][0]) || pad_down(cfg.pad[action][1]);
+    };
+    for (int bit = 0; bit < input::ButtonCount; ++bit) set(bit, notes ? bound_down(bit) : down(bit));
+    if (notes) for (int i = 0; i < 5; ++i) set(note_action[i], key[SDL_SCANCODE_1 + i]);
     // Select and Start together (or the guide button) show or hide the settings window: a pad has no Insert key.
     if (pads_read) {
         bool chord = false;

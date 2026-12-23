@@ -44,6 +44,7 @@ struct Config {
     int gyro_invert_x = 0, gyro_invert_y = 0;
     int mouse_menus = 1;     // 1: over the game's own menus the mouse is a pointer (hover, click, right-click back, wheel)
     int no_centering = 0;    // 1: the camera does not turn back behind Link by itself as he walks
+    int note_keys = 1;       // 1: while the ocarina waits for notes the keys 1 to 5 play its notes, lowest to highest (hid.cpp)
     int icons = 0;           // the game's A B X Y icons: 0 by the controller at the start, 1 Nintendo, 2 Xbox, 3 PlayStation (button_icons.cpp; read when the game opens its icon font)
 };
 
@@ -92,5 +93,7 @@ uint64_t TappedButtons();                      // the buttons such presses hold 
 // Cycle Items (hid.cpp, debug_tools.cpp): taps of R (+1) or L (-1) held back from the game while Link is in play; the game
 // thread acts on each new cycle_seq. play_ms: when Link's update last ran (play, not a menu).
 inline std::atomic<long long> play_ms{0};
+// When the ocarina last waited for notes (engine_hooks.cpp, the note-wait action's tick), in the same clock.
+inline std::atomic<long long> note_wait_ms{0};
 inline std::atomic<int> cycle_seq{0}, cycle_dir{0};
 } // namespace input
