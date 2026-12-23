@@ -1,6 +1,13 @@
 #include <cstdlib>
 // Guest address -> host function dispatch, native function registry, guest calls and traps.
 
+#include <array>
+#include <utility>
+#include <string>
+#include <cstdio>
+#ifdef __linux__
+#include <pthread.h>
+#endif
 #include <chrono>
 #include <xmmintrin.h>
 #include <cinttypes>
@@ -74,7 +81,47 @@ NativeRegistration::NativeRegistration(const char* name_, GuestFn fn_) : name(na
     NativeRegistrations().push_back(this);
 }
 
+// OOT_GUEST_TIMELINE (kernel.cpp) also holds the native functions the game threads called in its window, as
+// "thread start-us end-us n:<name> caller" lines (2 us or longer): what a thread did that was neither the game's own
+// code nor a system call. Each native is then entered through a function of its own that times it.
+namespace {
+constexpr int TimedNatives = 1024;
+GuestFn timed_original[TimedNatives];
+const char* timed_name[TimedNatives];
+void TimedNativeCall(int index, Cpu* c) {
+    const long long window = guest_timeline_window_us.load(std::memory_order_relaxed);
+    if (!window) { timed_original[index](c); return; }
+    const auto clock = [] { return (long long)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+    static thread_local std::string lines;
+    const long long t0 = clock(), since = t0 / 1000 - window;
+    if (since < 0 || since > 100000) {
+        if (since > 300000 && !lines.empty()) { static std::mutex m; std::lock_guard l{m};
+            if (FILE* f = std::fopen(std::getenv("OOT_GUEST_TIMELINE"), "a")) { std::fwrite(lines.data(), 1, lines.size(), f); std::fclose(f); }
+            lines.clear(); }
+        timed_original[index](c); return; }
+    const u64 caller = c->x[30];
+    timed_original[index](c);
+    const long long t1 = clock();
+    if (t1 - t0 < 2000) return;
+    char n[32] = {}, line[256];
+#ifdef __linux__
+    pthread_getname_np(pthread_self(), n, sizeof n);
+#endif
+    for (char& ch : n) if (ch == ' ') ch = '_';
+    std::snprintf(line, sizeof line, "%s %.1f %.1f n:%s %#llx 0 0 0 0\n", n[0] ? n : "?", t0 / 1000.0 - window, t1 / 1000.0 - window, timed_name[index], (unsigned long long)caller);
+    lines += line;
+}
+template <int I> void TimedNative(Cpu* c) { TimedNativeCall(I, c); }
+template <std::size_t... I> constexpr std::array<GuestFn, sizeof...(I)> TimedNativeFunctions(std::index_sequence<I...>) { return {&TimedNative<I>...}; }
+void TimeNatives() {
+    static const auto functions = TimedNativeFunctions(std::make_index_sequence<TimedNatives>{});
+    int next = 0;
+    for (auto* r : NativeRegistrations()) { if (next == TimedNatives) break;
+        timed_original[next] = r->fn; timed_name[next] = r->name; r->fn = functions[next++]; }
+}
+} // namespace
 GuestFn FindNative(std::string_view name) {
+    static const bool timed = [] { if (std::getenv("OOT_GUEST_TIMELINE")) TimeNatives(); return true; }(); (void)timed;
     for (auto* r : NativeRegistrations())
         if (name == r->name) return r->fn;
     return nullptr;

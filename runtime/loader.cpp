@@ -191,6 +191,7 @@ void LoadModules(const std::string& data_dir) {
 // and calls from recompiled code (generated as dispatched calls) both reach it.
 void ApplyNatives() {
     size_t applied = 0;
+    FindNative(""); // (OOT_GUEST_TIMELINE: the natives are entered through their timers from here on, dispatch.cpp)
     for (auto* r : NativeRegistrations()) {
         const auto it = GlobalSymbols().find(r->name);
         if (it == GlobalSymbols().end()) continue;

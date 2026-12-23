@@ -1,5 +1,6 @@
 // Runtime internals shared by the loader, dispatcher, threads and native SDK implementations.
 #pragma once
+#include <atomic>
 
 #include <cstdio>
 #include <string>
@@ -65,6 +66,8 @@ void RegisterFunction(u64 address, GuestFn fn);
 GuestFn LookupFunction(u64 address);
 u64 RegisterNative(std::string_view name, GuestFn fn); // returns its guest address
 GuestFn FindNative(std::string_view name);
+// (OOT_GUEST_TIMELINE: where the window of the game threads' timeline starts, in microseconds of the steady clock; 0 until known)
+inline std::atomic<long long> guest_timeline_window_us{0};
 std::string NativeName(u64 address);
 
 // Calling guest code from native code with up to 8 integer arguments; returns X0.

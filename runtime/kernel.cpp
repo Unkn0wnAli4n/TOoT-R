@@ -1354,6 +1354,7 @@ void rt_svc(Cpu* c, u32 imm) {
         static double At() { static const double at = std::getenv("OOT_GUEST_TIMELINE_AT") ? std::atof(std::getenv("OOT_GUEST_TIMELINE_AT")) : 30.0; return at; } // (seconds after the first call)
         static std::chrono::steady_clock::time_point Origin() { static const auto o = [] { const auto t = std::chrono::steady_clock::now();
             if (FILE* f = std::fopen(guest_timeline, "a")) { std::fprintf(f, "origin %lld\n", (long long)std::chrono::duration_cast<std::chrono::microseconds>(t.time_since_epoch()).count() + (long long)(At() * 1e6)); std::fclose(f); }
+            rt::guest_timeline_window_us.store((long long)std::chrono::duration_cast<std::chrono::microseconds>(t.time_since_epoch()).count() + (long long)(At() * 1e6)); // (dispatch.cpp: the native calls of the same window)
             return t; }(); return o; }
         SvcSpan(bool wanted, u32 i, Cpu* c) : imm(i) {
             if (!wanted) return;
