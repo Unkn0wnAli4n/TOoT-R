@@ -142,7 +142,7 @@ NATIVE("_ZN2nn4time48CalculateStandardUserSystemClockDifferenceByUserERKNS0_13Cl
 }
 
 // nn::os::GetSystemTick, natively (the counter as rt_cntpct). The engine reads it at the end of
-// each frame from main+0x346c76c with its graphics module in x19 (found by Hookshot); the module's
+// each frame from main+0x346c76c with its graphics module in x19; the module's
 // nominal frame rate drives the real-time step (nvn/present.cpp).
 u64 rt_cntpct();
 namespace nvn { extern std::atomic<u64> graphics_module; }

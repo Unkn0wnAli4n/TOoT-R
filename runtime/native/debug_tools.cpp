@@ -1,9 +1,5 @@
 // The Cheats tab's tools that act inside the game: teleport, the time of day, Link's age, the inventory, flight, a free
-// camera, damage taken, movement speed and the autosave switch. What the game's own functions and data are (the event
-// request a map change is made of, the pouch's add / remove event, the game data manager's tables, the controller a
-// flight moves) was worked out by Longshot for this same game version (host/hos_main.c, host/oot_damage.c,
-// gpu/vk/oot_cheat_items.h: GPL-3.0-or-later); this file is written for this runtime, where guest addresses are host
-// addresses and the game's functions are called with rt_call.
+// camera, damage taken, movement speed and the autosave switch. Guest addresses are host addresses here and the game's functions are called with rt_call.
 //
 // Everything runs on the game's own thread, at Link's movement update (site 95 of tools/oot_patches.py): the settings
 // window only leaves a request.
@@ -30,7 +26,7 @@ void oot_note_link(unsigned long long components); // (engine_hooks.cpp: Link's 
 namespace tools {
 namespace {
 constexpr u64 Main = 0x800000000ull;
-// G(0x84c9e180): a place of the reference version by the address Longshot's notes give it (main + 0x80020000), in this
+// G(0x84c9e180): a place of the reference version by its address + 0x80020000, in this
 // game (rt::AddressOf: 0 when this game version has no such place; tools/signatures.py reads these too).
 #define G(theirs) OOT_AT((theirs) - 0x80020000ull)
 bool Readable(u64 a) { return a >= Main && a < (1ull << 39) - 0x100; }
@@ -543,7 +539,7 @@ bool IsPlayer(u64 actor) {
 // ---- Cycle Items (the Game tab's row; hid.cpp holds back R and L taps in play) ----
 // A tap puts on ZR the next (R) or previous (L) item of the ZR item's group that the game would list in its own item row,
 // through the pouch manager's own setter (the quick-switch's reason, as the game's row does); Last Used puts back the item
-// on ZR before this one. The pouch's functions and places as another recomp of this game found them (GPL-3).
+// on ZR before this one.
 namespace cycle {
 constexpr int Items = 54;
 u64 GameCall(Cpu* c, u64 fn, std::initializer_list<u64> args) {

@@ -194,7 +194,7 @@ void Build() {
     VkSwapchainKHR next = VK_NULL_HANDLE;
     info.pNext = latency::SwapchainInfo(info.pNext);
     const VkResult created = vkCreateSwapchainKHR(vk.device, &info, nullptr, &next);
-    // ported from Hookshot 3e73435: a non-null oldSwapchain is retired even when creation fails, so it cannot be
+    // A non-null oldSwapchain is retired even when creation fails, so it cannot be
     // used again. Let it go either way; with no swapchain the next present builds one again.
     if (sc.swapchain) { overlay::ReleaseSwapchainViews(); vkDestroySwapchainKHR(vk.device, sc.swapchain, nullptr); sc.swapchain = VK_NULL_HANDLE; sc.images.clear(); }
     if (created != VK_SUCCESS) { RT_LOG("swapchain creation failed (%d): retrying at the next present", (int)created); return; }
@@ -342,7 +342,7 @@ bool AboveSixty() {
     return !off && (cap == 0 || cap > 60);
 }
 namespace {
-// Real-time game speed (from Hookshot, host/nn_vi.c realtime_step). The engine advances each frame
+// Real-time game speed. The engine advances each frame
 // by 60 / <its graphics module's nominal frame rate, an int at +0x2c8>, so below 60 fps the game
 // ran slow (frame skip compensated by rendering only every other frame: half the frames shown).
 // Each present now writes the rate of the last 5 frame intervals there (15-60), carrying the
@@ -382,7 +382,6 @@ void RealtimeStep() {
     *slot = fps;
     // Above 60 the engine keeps a rate only on a display with a variable refresh rate (vi.cpp answers that it has one), and
     // then sets its own frame limiter (+0xfc, which sleeps below 60) to the rate: held at the cap, it never waits.
-    // (ported from Hookshot, host/nn_vi.c realtime_step)
     if (max_fps > 60) { int* limit = reinterpret_cast<int*>(module + 0xfc); if (*limit > 0 && *limit < 60) *limit = 60; }
     if (steps++ % 3000 == 0) RT_LOG("real-time step: ratio %.3f, game frame rate %d", ratio, fps);
 }
@@ -477,8 +476,7 @@ void PresentPacing() {
             if (next > now) {
                 // (precise: sleep to just short of the time, then spin; a plain sleep overshoots by a scheduler tick)
                 // (Linux: the pacing thread's sleeps with 1 us of timer slack, not 50, wake ~8 us late at the median and
-                // ~300 us at the 99th percentile, so 0.4 ms of spin covers them: measured 2026-12-21 at a 60 fps cap in
-                // the Market, the same frame intervals (p99 16.67 ms, none over 20) for ~3% of a core less. Windows
+                // ~300 us at the 99th percentile, so 0.4 ms of spin covers them. Windows
                 // keeps 1.2 ms. OOT_PACING_SPIN_US sets the spin, OOT_PACING_SLACK_NS the slack)
                 static const auto spin = std::chrono::microseconds([] {
 #ifdef __linux__

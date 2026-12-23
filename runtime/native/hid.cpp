@@ -396,7 +396,7 @@ NATIVE("_ZN2nn3hid20FinalizeSensorFusionEv") {}
 NATIVE("_ZN2nn3hid22GetSensorFusionHandlesEPNS0_18SensorFusionHandleEiRKjNS_4util10BitFlagSetILi32ENS0_12NpadStyleTagEEE") { Ret(c, 0); }
 // The game's own motion aiming (its Options: Motion-Control Aiming) reads the controller's six-axis sensor. One handle
 // for whatever style is asked; its states are made from the gamepad's gyroscope while Gyro Camera is at "Game's own
-// aiming" (a controller at rest otherwise). OOT_SIXAXIS=0: no handle, as before 2026-11-17.
+// aiming" (a controller at rest otherwise). OOT_SIXAXIS=0: no handle.
 NATIVE("_ZN2nn3hid23GetSixAxisSensorHandlesEPNS0_19SixAxisSensorHandleEiRKjNS_4util10BitFlagSetILi32ENS0_12NpadStyleTagEEE") {
     static const bool on = [] { const char* e = std::getenv("OOT_SIXAXIS"); return !e || std::atoi(e) != 0; }();
     if (!on || (s32)c->x[1] <= 0 || !c->x[0]) return Ret(c, 0);
@@ -420,7 +420,7 @@ NATIVE("_ZN2nn3hid15VibrationWriter5WriteERKNS0_14VibrationValueE") { Rumble(0, 
 NATIVE("_ZN2nn3hid29IsOunceVibrationDeviceMountedERKNS0_21VibrationDeviceHandleE") { Ret(c, 0); }
 // What the SDK's own vibration classes (VibrationTarget, VibrationPlayer, VibrationWriter: recompiled code) call; on the
 // console each is a request to the HID service. A device is a linear actuator on its side of the pad, always there and
-// permitted. (Routed here by data/<version>/sdk.overrides; the list and the answers are Longshot's, host/nn_hid.c.)
+// permitted. (Routed here by data/<version>/sdk.overrides.)
 NATIVE("_ZN2nn3hid6detail15PermitVibrationEb") { Ret(c, 0); }
 NATIVE("_ZN2nn3hid6detail20IsVibrationPermittedEPb") { *Ptr<u8>(c, 0) = 1; Ret(c, 0); }
 NATIVE("_ZN2nn3hid6detail27BeginPermitVibrationSessionEv") { Ret(c, 0); }

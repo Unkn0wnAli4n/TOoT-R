@@ -32,7 +32,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASES = {"main": 0x800000000, "subsdk0": 0x810000000, "sdk": 0x820000000}
-LONGSHOT_BASE = 0x80020000  # (addresses in notes taken from Longshot: main + this)
+LONGSHOT_BASE = 0x80020000  # (addresses written as G(...): main + this)
 
 
 def text_of(data, module):

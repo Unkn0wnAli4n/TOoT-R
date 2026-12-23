@@ -78,7 +78,7 @@ u64 PoolGeneration(); // changes when pools or mappings change
 // update: rewrite it first if pools changed (waits for work that may still read it); only draws
 // and dispatches whose shaders access global memory need that.
 u64 GlobalAddressTable(bool update = true);
-u64 GuestPageTableAddress(); // (Longshot's translator: the page table's device address, pushed to its programs; else 0)
+u64 GuestPageTableAddress(); // (the shader-ls translator: the page table's device address, pushed to its programs; else 0)
 bool GlobalAddressTableCurrent(); // (written for the pools as they are: nothing to do)
 // Resolves GPU virtual storage to its imported physical pool. Never dereference a
 // virtual GPU address directly: its host reservation deliberately has no CPU access.

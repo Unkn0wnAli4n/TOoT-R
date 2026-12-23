@@ -231,9 +231,7 @@ void Rearbitrate(u64 addr) {
 // of the main thread's and of each of those workers' time (the Market). With OOT_LOCK_SPIN_US=<us> a contended lock
 // first watches the word that long for the holder to let go, and an unlock with nobody queued here writes the word
 // free without the kernel's lock: whoever sees it first takes it in the game's own code. At 40 the time those
-// threads stand in the lock call falls from 189 ms to 14 ms in every 100 ms. Off unless asked for: the frame rate is
-// the same either way while the renderer's executor is what a frame waits for (2026-12-23); to be tried again when
-// it no longer is.
+// threads stand in the lock call falls from 189 ms to 14 ms in every 100 ms. Off unless asked for: no gain while a frame waits for the renderer's executor.
 long LockSpinUs() {
     static const long us = [] { const char* e = std::getenv("OOT_LOCK_SPIN_US"); return e ? std::atol(e) : 0L; }();
     return us;
@@ -1122,7 +1120,7 @@ u32 SvcGetInfo(Cpu* c) {
 
 // A fixed place of the game's could not be reserved: something of the system's or a driver's sits there already.
 // Windows lays a process out differently at every start, so starting again usually finds the place free - twice at
-// most, then the error is shown. (Seen "from time to time" on a reporter's PC: the heap's and the alias region's.)
+// most, then the error is shown.
 [[noreturn]] void ReserveFailed(const char* what) {
 #ifdef _WIN32
     const char* tried = std::getenv("OOT_RESERVE_RETRIES"); const int n = tried ? std::atoi(tried) : 0;
@@ -1152,7 +1150,7 @@ void ReserveHeap() {
         if (p != reinterpret_cast<void*>(HeapBase)) ReserveFailed("cannot reserve heap");
 #ifdef __linux__
         // (no transparent huge pages: the renderer imports guest pages into the GPU (userptr on amdgpu), and a huge
-        // page split or merged invalidates the imports, pinned again at the next submission; from Hookshot, issue 312)
+        // page split or merged invalidates the imports, pinned again at the next submission)
         if (!std::getenv("OOT_THP")) madvise(reinterpret_cast<void*>(HeapBase), HeapReserve, MADV_NOHUGEPAGE);
 #endif
         heap_reserved = true;
@@ -1421,8 +1419,7 @@ void rt_svc(Cpu* c, u32 imm) {
 #ifdef __linux__
             // (the game's job system waits for its workers in a loop of two yields and a 20 microsecond sleep, main +
             // 0x7a478; Linux rounds a sleep up by the thread's timer slack, 50 microseconds, so a turn takes 75. Making
-            // the sleeps exact - OOT_TIMER_SLACK_NS=1000 - changed no frame rate (measured 2026-11-18: the main thread
-            // only waits there, for the renderer), and wakes the thread three times as often: left as the system has it)
+            // the sleeps exact - OOT_TIMER_SLACK_NS=1000 - changes no frame rate and wakes the thread three times as often: left as the system has it)
             static thread_local bool set = false;
             if (!set) { set = true; if (const char* e = std::getenv("OOT_TIMER_SLACK_NS")) prctl(PR_SET_TIMERSLACK, std::strtoul(e, nullptr, 10), 0, 0, 0); }
 #endif

@@ -96,9 +96,7 @@ struct Staging {
     u64 size = 0;
     explicit Staging(u64 want) {
         auto& vk = Vk();
-        // (sizes rounded up to powers of two, so blocks fit later requests. Small ones too, since 2026-11-18: under 1 MiB
-        // each upload made a buffer, allocated and mapped its memory - half a millisecond a texture, a third of the time
-        // of the frames in which the game streams a hundred textures in. OOT_STAGING_POOL_MIN=<bytes>: pooled from there.)
+        // (sizes rounded up to powers of two, so blocks fit later requests. Small ones too: a buffer made, allocated and mapped for each upload costs half a millisecond. OOT_STAGING_POOL_MIN=<bytes>: pooled from there.)
         static const u64 pool_from = std::getenv("OOT_STAGING_POOL_MIN") ? std::strtoull(std::getenv("OOT_STAGING_POOL_MIN"), nullptr, 0) : 0;
         size = want <= 4096 ? 4096 : u64(1) << (64 - __builtin_clzll(want - 1));
         if (size > pool_from) {
@@ -240,18 +238,15 @@ void ParallelFor(u32 count, const std::function<void(u32)>& fn) {
 // textures on the CPU took tens of ms each, stalling the frame that first used them.
 struct AstcDecoder { VkDescriptorSetLayout set_layout = VK_NULL_HANDLE; VkPipelineLayout layout = VK_NULL_HANDLE; VkPipeline pipeline = VK_NULL_HANDLE; } astc_decoder;
 bool GpuAstc(const Texture& t) {
-    // On an integrated GPU the CPU decodes. A Steam Deck (RADV, Van Gogh) lost its GPU to a ring timeout the moment the
-    // first big ASTC textures were decoded in compute passes (2026-11-16: three runs of three; none with the CPU
-    // decoding), as Longshot found on the 2-CU graphics of AMD's desktop CPUs: a level's dispatches run for seconds
-    // there. OOT_CPU_ASTC=1 / =0 chooses.
+    // On an integrated GPU the CPU decodes. A big level's compute dispatches run for seconds there and end in a ring timeout. OOT_CPU_ASTC=1 / =0 chooses.
     static const bool cpu = [] { const char* e = std::getenv("OOT_CPU_ASTC");
         const bool on = e ? std::atoi(e) != 0 || !*e : Vk().properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
         if (on) RT_LOG("textures: ASTC is decoded on the CPU");
         return on; }();
     return !cpu && t.decoded_astc && t.target != Target::T3D && ((t.usage & VK_IMAGE_USAGE_STORAGE_BIT) || t.bc3);
 }
-// BC3 re-encoding (Texture::bc3; from Hookshot): each part is decoded into a 2048x2048 RGBA8
-// scratch image, encoded by Eden's bc_encoder.comp into a block buffer and copied into the image.
+// BC3 re-encoding (Texture::bc3): each part is decoded into a 2048x2048 RGBA8
+// scratch image, encoded by bc_encoder.comp into a block buffer and copied into the image.
 struct BcEncoder {
     VkDescriptorSetLayout set_layout = VK_NULL_HANDLE; VkPipelineLayout layout = VK_NULL_HANDLE; VkPipeline pipeline = VK_NULL_HANDLE;
     VkImage scratch = VK_NULL_HANDLE; VkDeviceMemory scratch_memory = VK_NULL_HANDLE; VkImageView scratch_view = VK_NULL_HANDLE;
@@ -651,8 +646,7 @@ void QueueUploadAhead(const std::shared_ptr<Texture>& t) {
 }
 bool VideoMemoryRoomy();
 void UploadTexturesAhead() {
-    // (OFF unless asked for: measured 2026-11-18 on a 12 GB card in Castle Town it made things worse - the textures brought
-    // early pushed video memory to its limit, where the driver stalls on allocations: slow frames 4-17 -> 28-47)
+    // (OFF unless asked for: textures brought early push video memory to its limit, where the driver stalls on allocations)
     static const double budget_ms = std::getenv("OOT_PREUPLOAD_MS") ? std::atof(std::getenv("OOT_PREUPLOAD_MS")) : 0.0;
     if (budget_ms <= 0) return;
     const u64 now = CurrentFrameNumber();

@@ -1,4 +1,4 @@
-// Native Ampere instructions -> SPIR-V through Longshot's translator (third_party/shader-ls; built with -DOOT_SHADER=longshot).
+// Native Ampere instructions -> SPIR-V through the translator in third_party/shader-ls (see its PROVENANCE.md; built with -DOOT_SHADER=longshot).
 // The same interface as shader_compiler.cpp; what differs in the translators' contracts is mapped here.
 #include <algorithm>
 #include <cstdio>
@@ -155,11 +155,11 @@ public:
             if (status == Shader::Ampere::ProgramCaptureState::Result::InvalidTarget) throw std::runtime_error("invalid native shader branch extent");
             if (status == Shader::Ampere::ProgramCaptureState::Result::Complete) { native.resize(i + 1); complete = true; break; }
         }
-        (void)complete; // (as Longshot: a program whose end the capture does not see is lowered as far as its memory goes)
+        (void)complete; // (a program whose end the capture does not see is lowered as far as its memory goes)
         std::vector<uint32_t> traps;
         for (uint32_t i = 0; i < native.size(); ++i) if (native[i].Bits(0, 12) == 0x95c) traps.push_back(i * 16);
         // The neural upscaler's matrix instructions: kept as HMMA_nx2 and run in software by the back end (mma_layout.h).
-        // Per GPU vendor, as Longshot sets them (vk_coopmat.cpp); OOT_NAN_GUARD=0, OOT_POSITION_INVARIANT=0|1,
+        // Per GPU vendor; OOT_NAN_GUARD=0, OOT_POSITION_INVARIANT=0|1,
         // OOT_FETCH_BOUNDS=0|1 override.
         {
             const bool nvidia = request.vendor_id == 0x10DE;
@@ -238,7 +238,7 @@ Result Compile(const Request& request) {
             if (request.mesh_fallback) program.info.interpolation[i] = Shader::Interpolation::Flat; else runtime.per_primitive_generics.set(i);
         }
         // (points: a generic the fragment program reads and the mesh program never writes is the point sprite's coordinate,
-        // as the hardware fills it in: the grass shadow reads its alpha mask there. Longshot's finding.)
+        // as the hardware fills it in: the grass shadow reads its alpha mask there.)
         if (request.previous_points && request.have_previous_stores)
             for (size_t i = 0; i < Shader::IR::NUM_GENERICS; ++i)
                 if (program.info.loads.Generic(i) && !runtime.previous_stage_stores.Generic(i)) runtime.point_coord_generics.set(i);
@@ -263,11 +263,10 @@ Result Compile(const Request& request) {
     profile.support_sampled_image_array_nonuniform_indexing = true;
     profile.support_viewport_index_layer_non_geometry = profile.support_multi_viewport = true;
     profile.max_subgroup_size = 32; profile.max_user_clip_distances = 8;
-    // (a stage running wider than the guest's 32 lanes: the translator's long path for the lane operations, Longshot's
-    // profile_graphics)
+    // (a stage running wider than the guest's 32 lanes: the translator's long path for the lane operations)
     if (request.unpinned_lanes > 32) { profile.warp_size_potentially_larger_than_guest = true; profile.max_subgroup_size = request.unpinned_lanes; }
     // (gathers nudged by 1/512 texel so the four texels picked at a texel's edge are the console's: shadow edges came out
-    // as dashed lines on AMD and Intel without it, Longshot's vk_vendor.h. OOT_GATHER_OFFSET=0|1)
+    // as dashed lines on AMD and Intel without it. OOT_GATHER_OFFSET=0|1)
     { const char* e = std::getenv("OOT_GATHER_OFFSET"); profile.need_gather_subpixel_offset = e && std::atoi(e) != 0; } // (opt-in until it has run on an AMD GPU here)
     // Subgroup operations in every stage including task and mesh (Shader::Stage 7/8; the profile's
     // default 0x7F left them out): without them ballots/votes/shuffles fall back to single-lane
@@ -363,7 +362,7 @@ uint32_t EvaluateHandle(const std::vector<uint32_t>& program, void* context,
     return *handle;
 }
 // ---- cooperative matrices -------------------------------------------------------------------------------------------
-// As Longshot's vk_coopmat.cpp does it: a lane's fragment registers hold its share of each matrix in the console's order
+// A lane's fragment registers hold its share of each matrix in the console's order
 // (PTX mma.m16n8k16: two f16 a register, low half first); which positions a lane's elements are on this device is
 // measured with matrices whose values are their positions, and a multiply in that order is checked against the CPU's.
 namespace {

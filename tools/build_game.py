@@ -377,7 +377,7 @@ def build_game_code(tools, data, work, jobs, pgo=""):
         os.makedirs(objects, exist_ok=True)
         os.environ["OOT_OBJCACHE"] = objects
         os.environ["OOT_OBJCACHE_KEY"] = object_key(pgo)
-        launcher = ["-DCMAKE_CXX_COMPILER_LAUNCHER=" + sys.executable + ";" + os.path.join(ROOT, "tools", "objcache.py")]
+        launcher = ["-DCMAKE_CXX_COMPILER_LAUNCHER=" + sys.executable.replace("\\", "/") + ";" + os.path.join(ROOT, "tools", "objcache.py").replace("\\", "/")]
     cmake_configure(ROOT, build, [f"-DGEN_DIR={gen}", "-DOOT_GAME_ONLY=ON", f"-DOOT_PGO={pgo}"] + launcher)
     if pgo:
         log("profile-guided: " + ("a training build (counts written to <data>/pgo)" if pgo == "generate" else os.path.basename(pgo)))

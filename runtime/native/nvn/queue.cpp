@@ -201,8 +201,7 @@ NATIVE("nvnWindowSetPresentInterval") { *reinterpret_cast<u32*>(c->x[0] + 0x20) 
 NATIVE("nvnWindowGetAcquireTimeout") { Ret(c, *reinterpret_cast<u64*>(c->x[0] + 0x28)); }
 NATIVE("nvnWindowSetAcquireTimeout") { *reinterpret_cast<u64*>(c->x[0] + 0x28) = c->x[1]; }
 // The part of the window's texture that is the picture: {x, y, width, height}. The handheld profile draws a 1920x1080
-// picture into the corner of its 2560x1440 textures and crops to it; shown whole, the picture filled three quarters of
-// the window (Steam Deck, 2026-11-16). The presenter shows the crop (present.cpp).
+// picture into the corner of its 2560x1440 textures and crops to it. The presenter shows the crop (present.cpp).
 NATIVE("nvnWindowSetCrop") {
     static s32 last[4]{};
     const s32 crop[4]{(s32)c->x[1], (s32)c->x[2], (s32)c->x[3], (s32)c->x[4]};

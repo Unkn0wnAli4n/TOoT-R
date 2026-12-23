@@ -16,7 +16,11 @@ legally obtained dump of the game, on your machine.
   when your PC has one), or none, with or without FXAA. One Render Resolution setting carries the
   quality steps (100% is DLAA, then Quality, Balanced, Performance, Ultra Performance), and there is
   a sharpness control.
-- **Output resolution.** The game's own 1440p picture, or 1080p, 1800p or **4K**.
+- **Output resolution.** From 480p and 720p for slow graphics cards, through the game's own 1440p,
+  up to **4K**.
+- **Settings change while you play.** Resolution, aspect ratio, upscaler, detail, sound output and
+  mods all apply at once. Only the graphics card, the game's language and the button icons need a
+  restart.
 - **Frame generation.** 2x and more, with NVIDIA DLSS Frame Generation where it runs and AMD
   FSR 3.1's everywhere else. It never makes more frames than your display shows, and the FPS counter
   shows the rate you see.
@@ -27,10 +31,14 @@ legally obtained dump of the game, on your machine.
   32:9 or your display's own shape, with the HUD at the screen's edges or kept in the middle. **HDR** output
   (experimental) with peak brightness, paper white and highlight controls.
 - **Detail settings.** Presets from Low to Ultra and the original look; shadow quality, foliage
-  shadows, texture filtering, texture detail and more, each explained in the settings window.
+  shadows, foliage, grass and shadow distance, object detail, contact shadows, texture filtering,
+  texture detail and more, each explained in the settings window. A first start picks a preset for
+  your graphics card.
 - **Controls.** Any controller with rumble and **gyro aiming**; keyboard and mouse with a direct
-  mouse camera and the **mouse as a pointer in the game's menus**. Every control can be rebound.
-- **Game options.** Field of view, camera speed, text speed, skipping the opening.
+  mouse camera and the **mouse as a pointer in the game's menus**. Every control can be rebound,
+  with keys of their own for the ocarina's notes.
+- **Game options.** Field of view, camera speed, text speed, skipping the opening and cutscenes,
+  a tap of R or L to cycle the item on ZR, a pause key, pausing in the background.
 - **Cheats and hacks.** Infinite health, rupees and magic, damage taken from none to quadruple, autosave
   off; game speed and movement speed. In play, the Cheats tab also has **teleport** to 31 places,
   **set the time of day**, **switch Link's age**, an **inventory editor**, **flight** (no clip), a
@@ -38,7 +46,8 @@ legally obtained dump of the game, on your machine.
 - **Mods.** RomFS mods in the layout emulators use work as they are: put a mod in
   `<install folder>/mods/<name>/romfs/...` and its files replace or add to the game's. Folders whose
   names start with `-` or `_` are off; where two mods have the same file, the one sorting last wins.
-  (Code patches, `exefs`, cannot apply to a recompiled game.)
+  Turning one on or off applies at the next area. Code patches (`exefs`: `.ips` and `.pchtxt`) are
+  built into the game, which takes a rebuild.
 - **Language and text.** The game's 16 languages, and larger dialogue text (up to 175%).
 - **Low latency.** NVIDIA Reflex, or AMD Anti-Lag 2 where the driver has it.
 - **FPS counter** with a frame time graph and details (GPU and renderer time, video memory), in any
@@ -128,7 +137,8 @@ Data (saves, settings, shader caches) lives in the install folder.
 
 **If something goes wrong:** every run writes a log to `logs/tootr.log` in the install folder (the three
 runs before it are kept beside it, with the launcher's and the last build's output). A fatal error
-shows a message with the reason. Attach `tootr.log` when you report a problem.
+shows a message with the reason. Attach `tootr.log` when you report a problem, or the zip the
+**Problem Report** button makes (logs and settings, nothing private).
 
 ## Updates
 
@@ -161,4 +171,4 @@ work in progress. Please report issues.
 ## License
 
 GPL-3.0-or-later (see `LICENSE`). Third-party code under `third_party/` keeps its own license and
-notices; see the PROVENANCE/LICENSE files there.
+notices; see the PROVENANCE/LICENSE files there and `PROVENANCE.md`.

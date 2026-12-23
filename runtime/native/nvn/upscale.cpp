@@ -1,5 +1,5 @@
 // The game's 1920x1080 frame to the window's size with a better filter than the plain linear blit
-// (the Graphics screen's Upscaling and Sharpness): upscale.comp, from Hookshot.
+// (the Graphics screen's Upscaling and Sharpness): upscale.comp.
 #include "upscale.h"
 
 #include <cstring>

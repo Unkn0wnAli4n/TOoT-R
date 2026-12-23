@@ -87,7 +87,7 @@ constexpr uint32_t MeshFirstPushOffset = 56, MeshFallbackPayloadPushOffset = 64,
 Result Compile(const Request& request);
 uint32_t EvaluateHandle(const std::vector<uint32_t>& program, void* context,
     uint32_t (*read_cbuf)(void*, uint32_t, uint32_t),
-    uint32_t (*read_storage)(void*, uint32_t, uint32_t), uint32_t element = 0); // (element: of a handle table's descriptor array, Longshot's translator)
+    uint32_t (*read_storage)(void*, uint32_t, uint32_t), uint32_t element = 0); // (element: of a handle table's descriptor array, the shader-ls translator)
 // The neural networks' matrix multiplies (HMMA 16x8x16 f16) on the GPU's cooperative matrices instead of in software.
 // Which of a matrix's elements a lane holds is the driver's choice: `run` executes a 32-thread compute program (one
 // workgroup) over one storage buffer of words (binding 0, in and out; false: it could not), twice - once to measure the

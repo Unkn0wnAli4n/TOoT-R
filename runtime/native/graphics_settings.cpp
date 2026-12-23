@@ -67,14 +67,14 @@ Settings Sanitized(Settings s) {
     s.show_fps = std::clamp(s.show_fps, 0, 6);
     s.ai_upscaler = std::clamp(s.ai_upscaler, 0, 2);
     s.volume = std::clamp((s.volume + 5) / 10 * 10, 0, 100);
-    // (one Upscaler row since 2026-11-17: 0 the game's own, 1 NVIDIA DLSS, 3 AMD FSR 3.1, 4 AMD FSR 4, 6 none (a plain
+    // (the Upscaler row: 0 the game's own, 1 NVIDIA DLSS, 3 AMD FSR 3.1, 4 AMD FSR 4, 6 none (a plain
     // stretch), 7 none + FXAA. Older files: Anti-aliasing Off / FXAA were 1 / 2 of their own row; DLAA (2) and FSR 4
     // Native AA (5) were choices of this one - now the Native step of Upscaler Quality.)
     if (s.anti_aliasing && s.upscaler == 0) s.upscaler = 5 + std::clamp(s.anti_aliasing, 1, 2);
     s.anti_aliasing = 0;
     if (s.upscaler == 2) { s.upscaler = 1; s.upscale_quality = 1; }
     if (s.upscaler == 5) { s.upscaler = 4; s.upscale_quality = 1; }
-    // (one Render Resolution row since 2026-11-18: Upscaler Quality's steps are shares of it - Native 100, Quality 67,
+    // (one Render Resolution row: Upscaler Quality's steps are shares of it - Native 100, Quality 67,
     // Balanced 58, Performance 50, Ultra Performance 35. An older file's step becomes that share where DLSS or FSR is
     // the upscaler; with the game's own upscaler the Render Resolution it had stays.)
     if (s.upscale_quality > 0 && (s.upscaler == 1 || s.upscaler == 3 || s.upscaler == 4)) { static constexpr int share[] = {0, 100, 67, 58, 50, 35}; s.render_scale = share[std::clamp(s.upscale_quality, 1, 5)]; }

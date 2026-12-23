@@ -49,7 +49,7 @@ struct Settings {
     int upscale_quality = 0; // (older files only: the step of the Upscaler Quality row, now a share on the Render Resolution row - Sanitized)
     int neural_render = 0;   // NVIDIA DLSS 5 neural rendering after the upscale: 0 off, 1 on (only in builds with its SDK: nvn/neural_render.cpp)
     int neural_strength = 50; // its Structure / Tone Intensity, percent (0..100)
-    int dlss_model = 0;      // DLSS's network: 0 the default (K), 1 K, 2 M, 3 L (Longshot's upscaler_rows.h)
+    int dlss_model = 0;      // DLSS's network: 0 the default (K), 1 K, 2 M, 3 L
     int frame_gen = 0;       // frames shown for each of the game's: 0 off, 2, 3, 4, 6, 7 dynamic (up to the display's refresh rate)
     int frame_gen_by = 0;    // who makes those frames: 0 auto (NVIDIA DLSS Frame Generation where it runs, else AMD FSR 3.1's), 1 AMD FSR 3.1
     int smooth_motion = 0;   // 1: NVIDIA's driver makes a frame between every two (Smooth Motion; at start, NVIDIA only)

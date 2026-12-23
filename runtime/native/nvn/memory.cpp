@@ -605,8 +605,7 @@ bool HandleFault(u64 address, u64 host_pc) {
     }
     // A page between two states: SettleDeviceAhead takes a run out of the ahead map first and gives the pages their
     // protection back a moment later, under the tracking lock. A thread touching such a page in between found it in
-    // no table and still inaccessible - reported as a crash (a game thread writing at 0x1035d60a6a after 47,000
-    // frames, 2026-11-17; once in 17 loads before). While a settle is under way the access is tried again; so is
+    // no table and still inaccessible, which reads as a crash. While a settle is under way the access is tried again; so is
     // any fault's first repeat on a thread, after a pause, so that a real bad access is still reported, twice late.
     if (settling.load(std::memory_order_acquire)) { while (settling.load(std::memory_order_acquire)) sched_yield(); return true; }
     { static thread_local u64 last_page = 0; static thread_local int repeats = 0;
@@ -963,7 +962,7 @@ Pool::~Pool() {
 // compiler's global_address_table): u64 count, then {start, end, device address} per imported pool.
 bool GlobalAddressTableCurrent() { std::shared_lock lock{pools_mutex}; return !table_dirty; }
 #ifdef OOT_SHADER_LONGSHOT
-// With Longshot's translator the table is a page table instead: one u64 per 4 KiB guest page, the page's device
+// With the shader-ls translator the table is a page table instead: one u64 per 4 KiB guest page, the page's device
 // address or 0, for the two windows of guest GPU addresses its programs look up (spirv_emit_context.cpp
 // kGuestPagesBase...). Its address is pushed to the programs (GuestPageTableAddress), not written into them.
 constexpr u64 PagesBaseA = 0x1000000000ull, PagesBytesA = 40ull << 30, PagesBaseB = 0x7f00000000ull, PagesBytesB = 4ull << 30;
@@ -1172,10 +1171,7 @@ BufferRange LookupAddress(u64 address) {
     // Contiguous ranges (a pool, or one mapping of a virtual pool) resolved by this thread; valid until pools or
     // mappings change. Found by the address's 4 KiB page, and failing that in the thread's list of every range it has
     // resolved, sorted by address: an entry holds its whole range, so an address anywhere in a range seen before is
-    // answered here, without the pools' lock. (Until 2026-12-23 an entry held the range from the address asked about
-    // on, under its page alone, 1024 pages in all: the game has hundreds of pools, and the buffers a compute dispatch
-    // binds sit somewhere else in theirs every frame - 520 lookups a frame in the Market went through the lock and
-    // the trees, 5% of the executor thread's time. OOT_LOOKUP_RANGES=0: as before.)
+    // answered here, without the pools' lock. (OOT_LOOKUP_RANGES=0: entries by page alone.)
     struct Cached { u64 generation = 0, lo = 0, hi = 0; BufferRange at_lo; };
     static thread_local Cached cached[1024];
     static thread_local std::vector<Cached> known; // (sorted by lo; all of one generation)
@@ -1259,7 +1255,7 @@ BufferRange LookupAddressUncached(u64 address, bool for_gpu, u64* before) {
 // For reading or writing the memory on the CPU only (texture texels): the pool is found but not brought to the GPU. A
 // pool the GPU never binds stays plain memory - on a GPU that keeps pools in its own memory (the Steam Deck) every
 // pool looked up was moved there, the game's gigabytes of texture data with them, and the first area ran the GPU out of
-// memory ("Not enough memory for command submission", 2026-11-16). The range's buffer may be null.
+// memory. The range's buffer may be null.
 BufferRange LookupAddressCpu(u64 address) { return LookupAddressUncached(address, false, nullptr); }
 
 void* ResolveAddress(u64 address, u64 size) {
@@ -1326,8 +1322,7 @@ bool MapVirtual(Pool& pool, s32 count, const MappingRequest* requests) {
 // game submitted it, and by then the game is writing the next frame into the same memory (per-object matrices,
 // instance tables, the frame's constants): a depth pre-pass and the pass shading with depth EQUAL, in different
 // batches, read different frames' data. Mesh-drawn objects (doors, vines, ornaments) lost their shading pass to it,
-// leaving the pre-pass's hole in the picture, which bloom blew up to white. As NX2navi's uniform snapshot and
-// Longshot's captures: what the CPU wrote is copied when the game submits commands (CapturePoolWrites, on the game's
+// leaving the pre-pass's hole in the picture, which bloom blew up to white. So what the CPU wrote is copied when the game submits commands (CapturePoolWrites, on the game's
 // thread), and reaches the device copies in the batch that begins that submission's commands (ApplyPoolCapture).
 // OOT_LIVE_UPLOADS=1: from live memory at each batch, as before.
 namespace {
@@ -1371,8 +1366,7 @@ void* CapturePoolWrites() {
             if (u64* back = track::BackSerial(e.page); back && *back > 1) { state = track::Protected; continue; } // (stays inaccessible until its copy)
             if (track::HotPagesOn()) {
                 // A page the game writes all the time (a movie's pictures: 800 pages a frame) stays writable: its contents
-                // are compared with a fresh shadow at each capture instead. On Windows each write fault cost ~1 ms there,
-                // and a movie after a long session ran at 1 fps (issue #21). One unchanged for 1200 captures is protected again.
+                // are compared with a fresh shadow at each capture instead. On Windows each write fault cost ~1 ms there. One unchanged for 1200 captures is protected again.
                 auto hot = track::hot.find(e.page);
                 if (hot == track::hot.end() && ++track::heat[e.page] >= 8 && track::hot.size() < 8192) hot = track::hot.emplace(e.page, 0u).first;
                 if (hot != track::hot.end() && hot->second < 1200) {
@@ -1694,9 +1688,9 @@ bool PageProtectionUsable() {
         // then (wrong outlines flashing, a band across the screen, squares of noise): the GPU copies of the game's
         // buffers are kept current by write protection too. The GPU reads the game's memory itself there, as on AMD.
         // OOT_PAGE_PROTECTION=1: protected all the same.
-        // (2026-11-18: the cause was the driver losing the device over pages that are read-only when the GPU first
+        // (The cause is the driver losing the device over pages that are read-only when the GPU first
         // reaches them - PrimeImport, above. With every import read once first, protection is as on Linux.
-        // OOT_PAGE_PROTECTION=0: none, the slow way of the days between.)
+        // OOT_PAGE_PROTECTION=0: none (slow).)
         if (const char* e = std::getenv("OOT_PAGE_PROTECTION"); (e && std::atoi(e) == 0) || (!e && !ImportsPrimed())) { RT_LOG("CPU writes: Windows, no page protection of imported memory"); return false; }
 #endif
         VkPhysicalDeviceProperties p; vkGetPhysicalDeviceProperties(Vk().physical, &p);
@@ -1710,7 +1704,7 @@ bool PageProtectionUsable() {
 // texels every 16 frames, and no draws resolved ahead - a draw's textures cannot be trusted off the executor's thread).
 // Imported memory cannot be protected on AMD (PageProtectionUsable), but where every pool is GPU memory mapped at its
 // address or plain memory (placed maps: a Steam Deck) nothing is imported, and protecting such pages is ordinary.
-// OOT_BACKED_WATCH=0: by content there, as before 2026-11-17.
+// OOT_BACKED_WATCH=0: by content there.
 bool PoolsInGpuMemory() { return BackPools() && Vk().placed_maps; }
 bool TextureWatchUsable() {
     static const bool usable = [] {

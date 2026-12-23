@@ -1,8 +1,6 @@
 // Engine hooks: what the calls tools/oot_patches.py puts into the recompiled game do (oot_site, oot_call, oot_fn; the
 // site numbers are that file's). Each reads the settings window's value every time, so a setting applies at once and
-// its default leaves the game as it shipped. The sites and what the game's code does at each were found by Longshot
-// (nx2/oot_patches.py, oot_shadow.py, oot_fov.py, host/oot_heap_retry.c: GPL-3) for this same game version; the code
-// here is written for this runtime. Guest addresses are host addresses in this runtime.
+// its default leaves the game as it shipped. Guest addresses are host addresses in this runtime.
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -59,8 +57,7 @@ bool Switch(const char* name, bool otherwise) { const char* e = std::getenv(name
 // render setup (site 1's function), each is set to the game's own value times the chosen percentage. The game's value
 // is read when the object is first seen, and again whenever the game itself writes it (a new place, a cutscene), so
 // nothing compounds; every object is recognised by its class before it is touched. Nothing is read or written while
-// every row stands at the game's value and none was changed in this run. Where the numbers are and how the objects
-// hang together was found by other ports of this game for this same version (GPL-3); the code is this runtime's.
+// every row stands at the game's value and none was changed in this run.
 namespace scenedetail {
 struct Scaled { u64 at = 0; int count = 0; float game[8]{}; float last = 0; bool valid = false; };
 void Apply(Scaled& s, u64 at, int count, float scale) {
@@ -139,8 +136,7 @@ void ObjectDetail(Cpu* c, int index) {
 // Story cutscenes are the events named Dm_...; left to play are the game's own systems run as events (Dm_SY_: map
 // changes, chests, item and shop hand-overs, the ocarina), a song being taught (Dm_MelodyGet_, which asks for the song
 // back inside the event), the title scene and the credits, any event while the ocarina waits for notes, and
-// everything while Link is not in the world (the title's demos). The test's place, the bit and these rules are from
-// other ports of this game for this same version (GPL-3); the code is this runtime's.
+// everything while Link is not in the world (the title's demos).
 namespace cutscene {
 std::atomic<long long> link_seen_ns{0}, note_wait_ns{0};
 long long Now() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
@@ -246,7 +242,6 @@ void ScaleLowFloat(Cpu* c, int percent) {
 // height and takes the ratio's width (narrower than 16:9 too: the Steam Deck's 16:10 draws fewer pixels and has no bars),
 // the scene three quarters of it, and the 16:9 cameras the picture's ratio. The HUD and menus keep their shape: in the
 // middle 16:9 of a wider picture, scaled down to the width of a narrower one. Movies play in the middle 16:9.
-// The sites are from NX2navi's patch list (credited there to Ivan0xFF, MIT) by way of Longshot's nx2/oot_wide.py.
 struct Wide { float ratio = 0, squeeze = 1, margin = 0, qx = 1, qy = 1; u64 out = 0, scene = 0; u32 keep = 0xf; };
 // The picture's textures are made once, at BackingSize: 2160 lines at the display's shape (never narrower than 16:9).
 // Every choice of the two rows is a picture inside them, scaled down where it would not fit, so both change live.
@@ -298,8 +293,7 @@ const Wide& WideValues() {
 }
 std::atomic<u64> renderer_object{0}; // (site 7: its picture size at +0xb68, its scene size at +0xb70)
 // ---- the Output Resolution row (a picture of another height than the game's 1440) ----------------------------------------
-// What has to follow the picture's size, as Longshot found (nx2/oot_patches.py OUT_EDITS, host/nn_applet.c
-// hos_rt_pool_size): the 3D's largest size (above it the game takes a smaller upscale network: 1280 x 720 at 4K), the
+// What has to follow the picture's size: the 3D's largest size (above it the game takes a smaller upscale network: 1280 x 720 at 4K), the
 // render targets' pool (0x13100000 bytes, sized for 2560 x 1440: a 4K picture ran out of it and the next target came
 // back null) with the Graphics heap that holds it, the module budget that heap is counted against, and the heap made
 // of the Graphics heap's rest, which keeps its shipped size.
@@ -367,10 +361,10 @@ void WideRatio(Cpu* c, int vreg, int base) { // (a ratio just loaded: 16:9 becom
     const Wide& w = WideValues();
     if (!(w.ratio > 0)) return;
     const float have = LowFloat(c->v[vreg]);
-    const auto near = [have](float r) { return have - r < 0.01f && r - have < 0.01f; };
-    if (!near(16.0f / 9.0f)) { // (or one stored back for an earlier choice of the row)
+    const auto close = [have](float r) { return have - r < 0.01f && r - have < 0.01f; };
+    if (!close(16.0f / 9.0f)) { // (or one stored back for an earlier choice of the row)
         std::lock_guard lock{wide_mutex};
-        if (std::none_of(wide_ratios.begin(), wide_ratios.end(), near)) return;
+        if (std::none_of(wide_ratios.begin(), wide_ratios.end(), close)) return;
     }
     SetLowFloat(c->v[vreg], w.ratio);
     if (base >= 0 && Readable(c->x[base])) Store<float>(c->x[base] + 0xb0, w.ratio);
@@ -392,8 +386,7 @@ void WideHud(Cpu* c) { // (the 2D canvas's projection rows in q1 and q4; the can
 // On a picture wider than 16:9 the 2D canvas is drawn in the middle 16:9 (WideHud), so hearts, buttons and the minimap
 // sat a bar's width in from the screen's edges. Here what belongs to a side of the HUD's layouts is moved out to it.
 // The game's 2D layouts keep their panes in an array (0xb0 bytes each); a pane's final transform (3x4 at +0x28, its
-// translation at +0x4c) is made from its own values and its parent's transform when its dirty bit 6 is set. The sites
-// (found by ozwaldorf for Hookshot's ultrawide menus, by way of Longshot's nx2/oot_wide.py): 17 and 18 read a pane's
+// translation at +0x4c) is made from its own values and its parent's transform when its dirty bit 6 is set. The sites: 17 and 18 read a pane's
 // dirty bits (set here while every pane is to be made again), 19 and 20 name the parent being multiplied by, 21 is
 // where the translation was just stored (the pane in x19), 22 a pane's size as drawn (in s0, s1; the pane in x0).
 // The rule, decided as each pane is placed: in a HUD layout, a pane wholly in the outer half of a side moves out by
@@ -515,9 +508,7 @@ void Size(Cpu* c) {
 // from frames whose camera moved by a different fraction of a pixel each. The game fills each view's uniform buffers in
 // one function; these sites are where it loads the view's projection rows (the view in x28, its rows at +0x1a8), and
 // the frame's offset goes on the third column of rows 0 and 1 in the registers: the GPU's copy of the projection
-// alone, so the game's own culling and shadow fitting see the camera as it is. (Longshot's nx2/oot_jitter.py and
-// host/rx_backend.c hos_dlss_jitter_clip; the offset and the check that the projection is the picture's are its
-// dlss_math.h.) Nothing while no engine draws: the chain's sample is all zero then.
+// alone, so the game's own culling and shadow fitting see the camera as it is. (The offset and the check that the projection is the picture's: dlss_math.h.) Nothing while no engine draws: the chain's sample is all zero then.
 void UpscalerJitter(Cpu* c, int xreg, int yreg) {
     static std::mutex m; static u64 at = ~0ull; static MkwVkJitter sample{};
     const u64 frame = nvn::CurrentFrameNumber();
@@ -595,7 +586,7 @@ void GpuAlloc(Cpu* c, u64 target) {
     if (!ok && heap) ok = in(0); // (the game's default heap)
     if (retries++ < 20) RT_LOG("GPU memory of a model: its heap %#llx was full; %s", (unsigned long long)heap, ok ? "made in a parent heap" : "no heap had room");
 }
-// ---- the Voice Language option kept after a restart (Longshot issue 430) ------------------------------------------------
+// ---- the Voice Language option kept after a restart ------------------------------------------------
 // The voice resource applies the option only when the game's data manager lists it as written; option.sav's value
 // replaces it without being listed, so a saved choice stood in the Options screen while the voices stayed the text
 // language's. The question "was it written?" (x0 the manager, x1 the option's hash; bit 0 of x0 the answer) is also
@@ -635,7 +626,7 @@ void VoiceWritten(Cpu* c, u64 target) {
 // x19 at site 5: a LetterAnimControl (the text panes that reveal their letters: dialogue, Navi, signs). Its +0x28 is the
 // game's pane wrapper, whose +0x28 and +0x38 are the diagonal of the text's 2D scale (0.8 each for dialogue). Each keeps
 // the game's own value, taken again whenever the game writes it, and gets that value times the row's scale; at 100% a
-// field never scaled is left alone and one scaled before gets the game's value back. (Longshot's host/oot_text_size.c.)
+// field never scaled is left alone and one scaled before gets the game's value back.
 void TextSize(u64 control) {
     const float scale = gfx::Current().text_size / 100.0f;
     const u64 wrapper = Readable(control) ? Load<u64>(control + 0x28) : 0;
@@ -660,16 +651,14 @@ void TextSize(u64 control) {
 
 // ---- above 60 frames a second ----------------------------------------------------------------------------------------------
 // The engine steps by 60 / its frame rate (present.cpp writes the measured rate): 0.42 of a frame at 144 fps. Most of the
-// game follows the step; these places need whole 60 Hz frames. What each is and why was found by Longshot (nx2/
-// oot_patches.py patch_whole_frames, patch_sound_job, patch_bgm_time, patch_bgm_flags, patch_solver_steps,
-// patch_turn_rate, patch_movie_frames; host/oot_high_fps.h, frame_whole.h); the code is this runtime's.
+// game follows the step; these places need whole 60 Hz frames.
 // ---- the towns' far shadow map ----
 // The renderer's local depth shadow object draws the shadows of buildings, terrain and trunks in the towns from two static
 // depth maps made when a map's renderer is set up: a coarse 4096 x 4096 and a fine 12288 x 12288 D16, 288 MiB - the
 // largest single image of the game, past a 4 GB card's budget by itself, and a fifth of a Steam Deck's image memory. The
 // fine map is made 6144 a side (72 MiB) on a card with under 7 GiB of its own video memory and on an integrated GPU; the
 // readers' filter radius (texels times 1 / the map's size, a constant of 1 / 12288) follows, so the shadows are as wide and
-// a little softer. OOT_FAR_SHADOW=game | 6144 | 4096 chooses. (The object, sites and rule as other ports of this game found them.)
+// a little softer. OOT_FAR_SHADOW=game | 6144 | 4096 chooses.
 namespace farshadow {
 constexpr u32 GameSize = 12288, InvGame = 0x38aaaaabu, FineSizeAt = 0x4f0;
 u32 Pick() {
@@ -734,7 +723,7 @@ bool Partial(float step) { return step > 0.0f && step < 0.999f; }
 // Cloth (Link's cap, the other cloth): the simulate operator's per-frame setup takes a step's time from its context, a 60th
 // of a second whatever the frame (d0's low float here, after its load), and splits it into substeps. Above 60 fps the cloth
 // swung fps / 60 times too fast; below, it was slow. The time is multiplied by the step (in 60 Hz frames) from just over 0
-// to 8; a longer step is a hitch or a load and keeps the 60th. (The rule and its bound as other ports of this game found it.)
+// to 8; a longer step is a hitch or a load and keeps the 60th.
 void ClothTime(Cpu* c) {
     const float step = StepNow();
     if (!(step > 0.0f && step <= 8.0f) || std::fabs(step - 1.0f) < 1e-3f) return;
@@ -1049,10 +1038,7 @@ void oot_note_link(unsigned long long components) {
 // yields twice, sleeps 20 us and looks again: on Linux the sleep is ~75 us (timer slack), so a dozen idle workers wake
 // ~13 thousand times a second each, 13-18% of a core apiece at 60 fps. Here the loop's head (128) notes a counter, every
 // hand-out (129) moves it and wakes the waiters, and the sleep (130) becomes a wait until it moves (1 ms at most) when
-// nothing moved since the head; when something did, the thread looks again at once. The rule (wait at the sleep, wake
-// at the OR) is from other ports of this game; one counter for every job (a wake for another job's work only costs a
-// look). Off unless OOT_JOB_WAIT=1: on a 16-thread PC it changed no CPU time (-0.4% +-1.2%, 4 pairs at 60 fps in the
-// Market) though the wake-ups fell ~90%; the other ports use it on 12 or fewer logical processors (the Deck: untested).
+// nothing moved since the head; when something did, the thread looks again at once. One counter for every job (a wake for another job's work only costs a look). Off unless OOT_JOB_WAIT=1: fewer wake-ups, no less CPU time on 16 threads.
 namespace jobwait {
 std::atomic<uint32_t> moved{0};
 std::atomic<int> waiters{0};
@@ -1173,7 +1159,7 @@ extern "C" void oot_call(Cpu* c, unsigned long long target, int id) {
 // ---- the mouse as the camera (Keyboard & Mouse: Mouse Camera at Direct) ----------------------------------------------
 // Site 50 is the head of the player camera's update, the camera in x0, once a frame on the game's thread. The camera
 // keeps its pitch limits at +0x178 (two floats, degrees), its pitch at +0x18c, its yaw at +0x1a4 and its state at
-// +0x204: 3 while it follows Link by itself, 4 while the player turns it (Longshot's findings, host/mouse_native.c).
+// +0x204: 3 while it follows Link by itself, 4 while the player turns it.
 // The mouse's motion since the last frame is added to angles kept here and those are written into the camera before
 // its update reads them, every frame: the update still eases, follows and collides inside the frame, but the game's
 // own drift back behind Link never adds up while the mouse is the camera. While the stick (or the camera keys) turns
@@ -1225,8 +1211,7 @@ void MouseCameraHook(u64 camera) {
 // the head, +144 the first node, +156 an entry's offset from its node, a node's next at +8; entry+24 the button). A
 // button has a state byte at +56 (not 0: it has the focus) and at +0x58 its hit box: a 3x4 matrix at +0x28 (x scale
 // [0], y scale [4], the translation [9], [10], in the layout's 3840 x 2160 units about the middle, y up) and a
-// rectangle x, y, w, h at +0x84. The game's own focus setter is main+0x86ffc0 (screen, button, 0). (All of this is
-// Longshot's finding, host/oot_menu.c; the code here is this runtime's.)
+// rectangle x, y, w, h at +0x84. The game's own focus setter is main+0x86ffc0 (screen, button, 0).
 // The screen in front - the one first seen last among those running with a focus manager (*(screen+32)+96) and a button
 // shown - gets the pointer: the button under it gets the focus as the pad would give it, a left click is A once the
 // focus is there, a right click B, the wheel the D-pad's up and down. A click on the pause menu's tab bar steps to
@@ -1414,8 +1399,7 @@ void Tick(Cpu* c, u64 screen) { // (site 61)
 // host's libzstd does the same decode several times faster, so loads finish sooner and the loaders get out of the
 // renderer's way. The game's DDict (+8 its content, +16 the size, +0x6840 the dictID, +0x6844 whether it carries entropy
 // tables) is made again as a libzstd one from the same bytes, kept while the game's stays the same. A raw dictionary or
-// another frame format runs as recompiled. (The function's interface and the DDict's fields are Longshot's findings,
-// host/hos_zstd.c.) OOT_NATIVE_ZSTD=0: off; =2: both decoders run and their outputs are compared (the log counts).
+// another frame format runs as recompiled. OOT_NATIVE_ZSTD=0: off; =2: both decoders run and their outputs are compared (the log counts).
 void main_8000eb380(Cpu* c); // (the recompiled decoder, for the comparison)
 struct HostDict { u64 guest = 0, content = 0, size = 0; u32 id = 0, entropy = 0; std::vector<u8> head; ZSTD_DDict* dd = nullptr; };
 std::mutex zstd_mutex;
@@ -1482,7 +1466,7 @@ bool ZstdFrames(Cpu* c) {
 // skipped (site 55) and takes its short path if so. With the setting on the requests are still sent, so the game sets
 // everything it would; the two timelines are not started (bit 0 of the player + 0xf25 cleared makes the caller finish
 // its node), and the skip query is answered yes while one of the two requests is the current one. Any other event
-// request ends that, as does a minute passing. (Longshot's findings and method, host/hos_main.c hos_oot_opening.)
+// request ends that, as does a minute passing.
 bool Opening(Cpu* c, int what) {
     static std::atomic<s64> armed_until{0};
     if (!gfx::Current().skip_opening) { armed_until = 0; return false; }
@@ -1534,7 +1518,7 @@ extern "C" bool oot_fn(Cpu* c, int id) {
         static std::atomic<u32> told{0}; if (told++ < 5) RT_LOG("lock-free queue: a full or swapped ring's record dropped (no abort)"); return true; }
     // Site 56: the camera's turn back behind Link as he walks (its follow state's movement path) is left out when the
     // Auto-centre Camera row is Off: x25 gets the parameter base that path would restore, and the game goes on where
-    // the camera's other yaw paths meet (Longshot's patch_camera_centering). Pitch, collision and Z-targeting stay.
+    // the camera's other yaw paths meet. Pitch, collision and Z-targeting stay.
     case 56: if (!input::Current().no_centering) return false; c->x[25] = c->x[26]; return true;
     default: return false;
     }

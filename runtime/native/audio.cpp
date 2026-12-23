@@ -1,6 +1,6 @@
-// nn::audio: Hookshot's audio renderer HLE (audio_hookshot.inc: the game's sound graph mixed in software
+// nn::audio: the audio renderer (audio_hookshot.inc: the game's sound graph mixed in software
 // and played through SDL3), with a small compatibility layer for this runtime, plus the device-side
-// calls Hookshot has no version of. OOT_AUDIO=0 (or HOS_AUDIO=0): silence; HOS_AUDIO_DUMP=<file.wav>.
+// calls it does not cover. OOT_AUDIO=0 (or HOS_AUDIO=0): silence; HOS_AUDIO_DUMP=<file.wav>.
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -41,7 +41,7 @@ int64_t hos_now_ns() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 void hos_sleep_ns(int64_t ns) { if (ns > 0) rt::SleepNs(ns); }
-// System events keyed by the game's SystemEventType address (as Hookshot keys them): a kernel event
+// System events keyed by the game's SystemEventType address: a kernel event
 // attached to it, signalled from the mixer thread.
 std::mutex events_mutex;
 std::unordered_map<uint64_t, u32> event_handles;
@@ -71,7 +71,7 @@ static int oot_audio_device_choice() { return gfx::Current().audio_device; }
 #include "audio_effects.inc" // (this project's: Reverb, Delay, biquad filters)
 #include "audio_stubs.inc"
 
-// ---- device-side calls (no Hookshot version) -----------------------------------------------------------
+// ---- device-side calls (not in the renderer) -----------------------------------------------------------
 AUDIO_NATIVE("_ZN2nn5audio17OpenAudioRendererEPNS0_19AudioRendererHandleERKNS0_22AudioRendererParameterEPvm") { G64(ARG(0)) = 1; Ret(c, 0); }
 AUDIO_NATIVE("_ZN2nn5audio21GetAudioRendererStateENS0_19AudioRendererHandleE") { Ret(c, renderer_running ? 0 : 1); }
 AUDIO_NATIVE("_ZN2nn5audio34SetAudioRendererVoiceDropParameterENS0_19AudioRendererHandleEf") {}

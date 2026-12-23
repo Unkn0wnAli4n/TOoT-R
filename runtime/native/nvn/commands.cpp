@@ -181,10 +181,7 @@ void SwitchTo(u64 queue) {
 void SubmitWhileRecording() {
     // (every 4 ms where memory is imported: there a submission cost ~1 ms of the executor's time on the Steam Deck, the
     // driver checking each import. With the pools as GPU memory in place a submission is 0.12 ms, and the Deck's GPU
-    // stood idle for almost half of a frame waiting for the next piece: every 1 ms there too, Castle Town 21.8 -> 23.6
-    // fps, 2026-11-17.)
-    // (2026-11-20, Steam Deck, Castle Town: 30 submissions a frame were 17% of the executor in the kernel's submit and the
-    // driver's checks; every 2.5 ms, 14 a frame: 19.5 -> 23.2 fps over five pairs. NVIDIA's 1 ms stays.)
+    // stood idle for almost half of a frame waiting for the next piece: every 2.5 ms there, since each submission also costs time in the kernel; 1 ms on NVIDIA.)
     static const u64 every = std::getenv("OOT_SUBMIT_EVERY_US") ? std::strtoull(std::getenv("OOT_SUBMIT_EVERY_US"), nullptr, 10) * 1000 : Vk().properties.vendorID == 0x10DE ? 1'000'000 : nvn::PoolsInGpuMemory() ? 2'500'000 : 4'000'000;
     if (!every) return;
     static auto last = std::chrono::steady_clock::now();
@@ -941,8 +938,7 @@ NATIVE("nvnCommandBufferReportCounter") {
         // for every object every frame, and the game's lists run on several queues: a condition on a slot was at times
         // reached before the report that fills it had been executed, and read what the slot held before - 0 - so an
         // object counted at 8,000 pixels a frame earlier lost its shading for a frame (the one-frame glows: its
-        // depth-only pre-pass left a hole). The real count is written over it when the GPU has it (Longshot does the
-        // same for work held back, f3fe1763). OOT_FLAGS_LATE=1: not.
+        // depth-only pre-pass left a hole). The real count is written over it when the GPU has it. OOT_FLAGS_LATE=1: not.
         if (auto* word = static_cast<u64*>(ResolveAddress(address, 16))) *word = 4096;
         return;
     }
@@ -984,7 +980,7 @@ NATIVE("nvnCommandBufferSetRenderEnableConditional") {
     const auto* words = static_cast<const u64*>(ResolveAddress(address, 24));
     if (!words) return;
     const u64 x = words[0], y = words[2];
-    {   // (a flag word: one a report of another counter resets, or - as Longshot tells them, nvn_native.c - one where the
+    {   // (a flag word: one a report of another counter resets, or one where the
         // game's request stands, 1 against 0, that no samples report was made to. The game gates clears with them too.)
         FlagWords& part = FlagPart(address);
         std::lock_guard lock{part.mutex};

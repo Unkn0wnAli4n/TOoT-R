@@ -100,8 +100,7 @@ bool CommitReserved(std::uint64_t from, std::uint64_t to) {
 }
 // Which 64 KiB steps of the range are known to be committed whole: one bit each, set when a step is committed and
 // never by guessing. EnsureCommitted is called before every write the renderer makes into the game's memory -
-// thousands a frame - and asked the system each time (VirtualQuery): 60% of the renderer thread's time on a
-// reporter's PC, 16 frames a second where the graphics card had room for 40. Now it reads a bit.
+// thousands a frame - and asking the system each time (VirtualQuery) is slow.
 constexpr std::uint64_t LazyMaxChunks = (32ull << 30) / LazyChunk;
 std::atomic<std::uint64_t> lazy_known[LazyMaxChunks / 64];
 bool LazyKnown(std::uint64_t chunk) { return chunk < LazyMaxChunks && (lazy_known[chunk / 64].load(std::memory_order_relaxed) >> (chunk % 64) & 1); }

@@ -1,4 +1,3 @@
-#include <execinfo.h>
 #include <shared_mutex>
 #include "../graphics_settings.h"
 // NVN textures: the object keeps the texture builder bytes (so builder getters serve as texture
@@ -537,8 +536,7 @@ void DestroyOffThread(std::function<void()> destroy) {
         for (;;) {
             std::vector<std::function<void()>> work;
             { std::unique_lock lock{m}; cv.wait(lock, [] { return !queue.empty(); }); work.swap(queue); }
-            // (pacing a burst of frees - 300 us between them - was tried 2026-11-18: memory then stays at its limit longer
-            // and the driver stalls the allocations waiting for it, 400-600 ms frames: frees run as fast as they can)
+            // (pacing a burst of frees - 300 us between them - would keep memory at its limit longer and stall the allocations waiting for it: frees run as fast as they can)
             for (auto& f : work) f();
         }
     }).detach(); });
@@ -735,8 +733,7 @@ void CreateImage(Texture& t) {
         t.decoded_astc = true;
         t.info.vk = t.format >= 135 ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
         vkGetPhysicalDeviceFormatProperties(vk.physical,t.info.vk,&fp);
-        // (from Hookshot, vk_texture.cpp: big ASTC as BC3. RGBA8 took GBs of VRAM in Kokiri
-        // Forest (3.6 GiB here) and ran the 12 GB card out of memory. 2D, at most 2048 square,
+        // (Big ASTC as BC3: as RGBA8 it takes GBs of video memory. 2D, at most 2048 square,
         // blocks of 6x6 texels or more from 2 MiB as RGBA8, finer ones (UI, characters) only from
         // 64 MiB. OOT_ASTC_RGBA8=1: all as RGBA8.)
         // (the Graphics screen's Texture Memory: Low re-encodes from 256 KiB, Quality keeps RGBA8)
@@ -749,8 +746,7 @@ void CreateImage(Texture& t) {
         const bool quality_room=image_live_bytes.load(std::memory_order_relaxed)<quality_budget&&!VideoMemoryTight();
         if(gfx::Current().texture_memory==2&&!quality_room){static bool told=false;if(!told){told=true;RT_LOG("textures: High Quality reached its video memory budget (%llu MiB of images): further large textures are kept compressed",(unsigned long long)(quality_budget>>20));}}
         const bool rgba8=std::getenv("OOT_ASTC_RGBA8")||(gfx::Current().texture_memory==2&&quality_room&&!memory_pressure.load(std::memory_order_relaxed));
-        // (also on GPUs sharing system memory, such as the Steam Deck's, or with under 6 GB of their own, as
-        // Hookshot does since 4378a24: the threshold of Low unless the user chose Quality)
+        // (also on GPUs sharing system memory, such as the Steam Deck's, or with under 6 GB of their own: the threshold of Low unless the user chose Quality)
         static const bool small_memory=[&]{
             VkPhysicalDeviceProperties p;vkGetPhysicalDeviceProperties(vk.physical,&p);
             u64 local=0;for(u32 h=0;h<vk.memory_properties.memoryHeapCount;++h)if(vk.memory_properties.memoryHeaps[h].flags&VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)local=std::max<u64>(local,vk.memory_properties.memoryHeaps[h].size);
@@ -945,8 +941,7 @@ std::mutex cache_mutex;
 std::list<ImageKey> cache_order;
 // Small images the GPU drew (4 MiB or less) have an LRU and budget of their own: OoT draws some once (terrain tiles'
 // normal maps when a chunk comes in), finalizes them, and later makes a texture over that memory again and samples it
-// without drawing it. The render targets cycling through the main cache evicted them, and they came back from guest
-// memory as garbage: streaks over the ground in square patches after a while of play (Hookshot #593/763a693).
+// without drawing it. Evicted by the render targets cycling through the main cache, they would come back from guest memory as garbage.
 // OOT_SMALL_IMAGE_CACHE_MB=0: one cache, as before.
 std::list<ImageKey> small_order;
 u64 small_cached_bytes = 0;
@@ -1057,8 +1052,8 @@ void AdoptCachedImage(Texture& t) {
 
 void RetireTexture(Texture* t) {
     ForgetImageHolder(t); // (cached or destroyed: either way no longer a holder)
-    // (uploaded ones too, since 2026-11-19: the game ends a texture object and makes another over the same memory and
-    // description, and the new one uploaded the same texels again - 687 times in a save load and 20 s of play. Taken
+    // (uploaded ones too: the game ends a texture object and makes another over the same memory and
+    // description, and the new one would upload the same texels again. Taken
     // back, its upload's sequence comes along: the game's writes since then still have it uploaded again.
     // OOT_CACHE_UPLOADED=0: only images the GPU drew into, as before)
     static const bool uploaded_too = [] { const char* e = std::getenv("OOT_CACHE_UPLOADED"); return !e || e[0] != '0'; }();

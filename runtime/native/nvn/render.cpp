@@ -104,8 +104,7 @@ u64 frame_bails=0,frame_fallbacks=0,frame_groups=0,frame_cond_drawn=0,frame_cond
 // What ran between a samples reset and its report (the executor's order). Only a run of the game's depth-only bounding
 // boxes gives a count to trust: see ReportRenderCounter.
 // OOT_OCC_QUERIES=1: the game's samples reports get the GPU's occlusion counts (it then leaves out what reads 0).
-// Off by default: every report reads "visible" (4096), as Hookshot's and Longshot's replays did before cd906265 and still
-// do wherever a count is not sure. With the counts, one frame in ten in the woods had a wrong 0 (a run cut in two by a
+// Off by default: every report reads "visible" (4096). With the counts, one frame in ten in the woods had a wrong 0 (a run cut in two by a
 // submission, a slot read before its report ran, and more not found yet): that object's shading skipped for the frame,
 // its depth pre-pass left as a hole that bloom blew up - Link, vines, trees glowing for single frames.
 // (the settings window's Occlusion Tests, read at start; OOT_OCC_QUERIES=0|1 overrides)
@@ -170,10 +169,7 @@ bool PredicateOperandsFinal(){
 std::unordered_map<u64,u64> known_reports;
 // What the map holds for the addresses written last (executor only): a report that reads the same as the frame before
 // - nearly all of them, thousands a frame - is then one comparison instead of a walk through the map. The game's
-// reports are some 50,000 addresses scattered over half a gigabyte, the same ones frame after frame: with 8192 slots
-// found by the address's low bits 99 in 100 held another address (which is why turning this on had measured
-// nothing), so there are 131,072 of them, found by a hash. The map's stores were 2.4% of the executor thread's time in
-// the Market (2026-12-23). OOT_REPORT_MEMO=0 turns it off.
+// reports are some 50,000 addresses scattered over half a gigabyte, the same ones frame after frame, so there are 131,072 slots, found by a hash. OOT_REPORT_MEMO=0 turns it off.
 struct KnownMemo{u64 address=~0ull,value=0;};
 constexpr u32 KnownMemoBits=17;
 KnownMemo known_memo[1u<<KnownMemoBits];
@@ -390,10 +386,8 @@ u64 ReadPointer(void*,u64 address) {
     if(range.pool&&range.available>=8)value=ReadWord(address)|(u64)ReadWord(address+4)<<32;
     return value;
 }
-// ---- Uniform update overlays (from Hookshot's ub_overlay, vk_replay.cpp) ----
-// nvnCommandBufferUpdateUniformBuffer used to be a vkCmdUpdateBuffer between draws: it ended the
-// render pass and drained the GPU (a full barrier) every time - ~40% of all pass breaks. Now the
-// update is only queued; draws after it bind a copy of the uniform range (in the driver ring) with
+// ---- Uniform update overlays ----
+// nvnCommandBufferUpdateUniformBuffer as a vkCmdUpdateBuffer between draws would end the render pass and drain the GPU every time. The update is only queued; draws after it bind a copy of the uniform range (in the driver ring) with
 // every pending update applied in order, and the batch writes the updates to memory once, before
 // it is submitted. Draws before the update still read the unmodified memory, as on the console.
 // OOT_UNIFORM_OVERLAY=0: the old path.
@@ -457,7 +451,7 @@ u32 frame_render_width=0; // widest compute render size this frame (dynamic reso
 u32 dispatch_grid[3]{1, 1, 1}; // workgroup counts of the current dispatch (compute bank 0 +0x4..+0xc)
 thread_local bool synthesizing = false; // SynthesizeDriverBank probes whole banks
 #ifdef OOT_SHADER_LONGSHOT
-// The pointer table Longshot's translator reads at driver bank 0 + 0x880 (translate_program.cpp AddGlobalTables): three
+// The pointer table the shader-ls translator reads at driver bank 0 + 0x880 (translate_program.cpp AddGlobalTables): three
 // {address, size} entries naming the memory a task, mesh or compute program reaches through pointers it loads from its
 // small storage buffers (bones, instances, the culling passes' lists), which no binding names. Here: the words of the
 // stage's storage buffers of up to 256 bytes that are GPU addresses outside every bound buffer, and for each the whole
@@ -977,11 +971,11 @@ std::array<u32,3> MeshRegisters(const ShaderCode& code){
     // lines. Reading only the high byte halved the fog task's 256-byte payload:
     // its final meshlet records aliased the last word and generated tiled strips.
     const u32 threads=std::min(c58&0xffff,0x3fu),lines=((c58>>16)+127)/128,topology=c5c>>24;
-    // (Hookshot, mesh_registers_of: NVN's topology 3 (triangles) is the register's 4; points and lines go as they are.
+    // (NVN's topology 3 (triangles) is the register's 4; points and lines go as they are.
     // Lines were a Fatal here: the shader compiler emits them, or the program is skipped as untranslatable.)
     if(code.stage==7&&topology!=3){static std::set<u64> told;if(told.insert(code.address).second)RT_LOG("mesh shader %#llx outputs topology %u (not triangles)",(unsigned long long)code.address,topology);}
 #ifdef OOT_SHADER_LONGSHOT
-    const u32 topology_register=topology==3?4u:topology==1?0u:(topology&0xfu); // (the control section's 1 is points: Longshot issue 302)
+    const u32 topology_register=topology==3?4u:topology==1?0u:(topology&0xfu); // (the control section's 1 is points)
 #else
     const u32 topology_register=topology==3?4u:(topology&0xfu);
 #endif
@@ -989,7 +983,7 @@ std::array<u32,3> MeshRegisters(const ShaderCode& code){
     // game's meshlets: 64 vertices / 126 triangles, grass 128 / 64). SET_MESH_SHADER_A holds
     // vertices at bits 4-12 and primitives at bits 13-22; swapping them clamped real meshlets
     // (rock depth passes drew garbage triangles: black shards).
-    // (Hookshot, vk_shader.cpp mesh_registers_of: the pair is not always vertices and primitives in
+    // (The pair is not always vertices and primitives in
     // that order - the Kokiri door's says 126/64 while its code writes 64 vertices and up to 128
     // primitives; held to 64, the rest of each meshlet was never output (holes, white door glow).
     // Both limits take the larger value. OOT_MESH_EXACT_LIMITS=1: the old split.)
@@ -1075,7 +1069,7 @@ u8 AttributeType(VkFormat format) {
 // match above compares; a later run whose constants match uses it instead of translating.
 // Bump ShaderCacheVersion when the translator's output changes. OOT_NO_SHADER_CACHE=1 disables it.
 // (Mesh programs carry a "u" in the key: since the empty-output ending of unreachable branches, only they were retranslated.)
-constexpr u32 ShaderCacheVersion=12; // 12: the depth conversion exact; // 11: mesh output defaults, index and task count bounds (from Longshot); // 10: the mesh index map in whole 32-primitive blocks; 9: positions Invariant; // 8: task payload byte size converted to 128-byte lines correctly
+constexpr u32 ShaderCacheVersion=12; // 12: the depth conversion exact; // 11: mesh output defaults, index and task count bounds; // 10: the mesh index map in whole 32-primitive blocks; 9: positions Invariant; // 8: task payload byte size converted to 128-byte lines correctly
 bool ShaderCacheEnabled(){static const bool on=std::getenv("OOT_NO_SHADER_CACHE")==nullptr;return on;}
 std::string ShaderCacheDirectory(){
     static const std::string dir=[]{std::string d=rt::DataDir()+"/shader_cache";
@@ -1176,7 +1170,7 @@ bool ShaderCacheFind(u64 key,u64 identity,u32 stage,nvshader::Result& out){
 // a placeholder there, cached as such, and get the real address just before their module is made
 // (they were translated again every run: 100-900 ms of hitches).
 constexpr u64 AddressTablePlaceholder=0x5eedf00dcafe0008ull;
-constexpr u32 GuestPagesPushOffset=48; // (Longshot's translator: GUEST_PAGES_PUSH_OFFSET, after its rescaling and render area blocks; unused words otherwise)
+constexpr u32 GuestPagesPushOffset=48; // (the shader-ls translator's GUEST_PAGES_PUSH_OFFSET, after its rescaling and render area blocks; unused words otherwise)
 void PatchAddressTable(std::vector<u32>& spirv){
     const u32 lo=(u32)AddressTablePlaceholder,hi=(u32)(AddressTablePlaceholder>>32);const u64 real=GlobalAddressTable(false);
     for(size_t i=0;i+1<spirv.size();++i)if(spirv[i]==lo&&spirv[i+1]==hi){spirv[i]=(u32)real;spirv[i+1]=(u32)(real>>32);}
@@ -1545,7 +1539,7 @@ VkPipeline CreateGraphicsPipeline(const PipelineDesc& d,VkPipelineLayout layout,
 // compute programs: the task program's workgroups write their payloads and the list of mesh workgroups they start into
 // the payload buffer, the mesh program's workgroups (an indirect dispatch of that list) write one record per primitive
 // corner into the records buffer, and an ordinary draw with a generated vertex stage reads the records back
-// (the translator's emit_spirv_mesh.cpp; the scheme is Longshot's). A mesh draw is then: dispatches, then a draw whose
+// (the translator's emit_spirv_mesh.cpp). A mesh draw is then: dispatches, then a draw whose
 // vertex count the mesh workgroups counted into the records' header.
 struct MeshFallbackStages{VkShaderModule task=VK_NULL_HANDLE,mesh=VK_NULL_HANDLE,vertex=VK_NULL_HANDLE,fragment=VK_NULL_HANDLE;u32 task_threads=0,mesh_threads=0;};
 // out: the graphics pipeline, the task program's compute pipeline (null without one), the mesh program's.
@@ -1939,8 +1933,7 @@ u32 ResourceHandle(const nvshader::Resource& r,ShaderVariant& shader,u32 element
             })+element;
 #endif
     }
-    // A handle word where a storage buffer of the same program keeps its address is no handle (from Hookshot
-    // 3858629 / Fritchii d603d98bb): OoT's water loads each light's handle per pixel from the light buffer, and the
+    // A handle word where a storage buffer of the same program keeps its address is no handle: OoT's water loads each light's handle per pixel from the light buffer, and the
     // translation falls back to that buffer's address, whose low bits named a different texture each frame (the
     // water flickered). No texture there. OOT_HANDLE_POINTER=1: the old handle.
     static const bool handle_pointer=std::getenv("OOT_HANDLE_POINTER")!=nullptr;
@@ -2089,8 +2082,7 @@ bool HandleMemoryPending(const Pipeline& pipeline){
         if(!program)continue;
         // Handle programs: dry-run each one, recording the guest words it reads, and check exactly
         // those (a program reads a few words; the buffers around them are often GPU-written).
-        // (the words are gathered and asked about together: a handle table's elements read a word each, and
-        // asking one by one was a sixth of the executor's time with Longshot's translator)
+        // (the words are gathered and asked about together: a handle table's elements read a word each, and asking one by one is slow)
         static thread_local std::vector<std::pair<u64,u64>> words;words.clear();
         struct Probe { StageState* stage; const ShaderVariant* shader; std::vector<std::pair<u64,u64>>* words; } probe{&stage,shader,&words};
         for(const auto& r:shader->compiled.resources){
@@ -2147,8 +2139,7 @@ thread_local std::vector<StorageSlot> storage_write_slots;
 // Whether the last resolution holds nothing but uniform buffers, driver banks and single textures: what a later draw
 // of the same pipeline can take over whole (ResolveCache below).
 thread_local bool descriptor_cacheable = false;
-// (on by default since 2026-11-19: 2-4% more frames with the game held to 6 CPU threads, as on a 6-core laptop, ~1% on 16;
-// pictures the same. OOT_FAST_TEXTURES=0: off)
+// (OOT_FAST_TEXTURES=0: off)
 bool FastTextures(){static const bool on=[]{const char* e=std::getenv("OOT_FAST_TEXTURES");return !e||e[0]!='0';}();return on;}
 thread_local bool descriptor_fast_eligible = false;
 // Guest ranges [start, end) of the buffers bound by the last WriteDescriptors, and the images it
@@ -2275,7 +2266,7 @@ bool WriteDescriptors(Pipeline& pipeline){
             const bool uniform_slot=r.kind==nvshader::ResourceKind::UniformBuffer&&r.bank>=UniformBankBase&&r.bank!=RootBank;
                 if(r.kind==nvshader::ResourceKind::UniformBuffer&&(r.bank<UniformBankBase||(r.bank==RootBank&&!stage.uniforms[RootBank-UniformBankBase].address))){buffers.push_back(DriverBankDescriptor(stage,r.bank));driver_slot=true;}
                 else if(r.kind==nvshader::ResourceKind::StorageBuffer&&r.count>1){
-                    // A storage buffer table (Longshot's translator): NVN descriptors {address, size} at offset + 16k of
+                    // A storage buffer table (the shader-ls translator): NVN descriptors {address, size} at offset + 16k of
                     // the constant buffer, which the program's global accesses choose between at run time.
                     descriptor_fast_eligible=false;
                     const u64 alignment=vk.properties.limits.minStorageBufferOffsetAlignment;
@@ -2294,7 +2285,7 @@ bool WriteDescriptors(Pipeline& pipeline){
                         // An entry without a size is a bare pointer into a pool the program reads anywhere in: bound as far
                         // as a binding reaches (1 MiB if written). What the GPU writes through a bare one is only known to
                         // start there: its first 64 bytes go back to guest memory, the rest is a guess and stays the GPU's
-                        // (copied back whole it would overwrite the CPU's data beside it; Longshot vk_draw.cpp does the same).
+                        // (copied back whole it would overwrite the CPU's data beside it).
                         const u64 delta=range.offset&(alignment-1);
                         const u64 extent=std::min<u64>(size?size:r.written?(1ull<<20):(1ull<<30),range.available);
                         u64 touched=size?extent:std::min<u64>(extent,64);
@@ -2333,7 +2324,7 @@ bool WriteDescriptors(Pipeline& pipeline){
                 }
                 // Bound to the end of its memory: written ones up to 64 MiB, read-only ones as far as a storage binding
                 // reaches (1 GiB at most). OoT's froxel fog finds its light probes up to ~130 MB past the pointer; past
-                // the binding they read 0 and the fog went overbright (from Hookshot 3858629 / Lichii #351).
+                // the binding they read 0 and the fog went overbright.
                 // OOT_STORAGE_READ_MB=<MiB> caps the read-only ones.
                 static const u64 read_cap=[&]{const u64 reach=std::min<u64>(vk.properties.limits.maxStorageBufferRange,1ull<<30)&~0xffffull;
                     return std::max<u64>(64ull<<20,std::getenv("OOT_STORAGE_READ_MB")?std::min<u64>(reach,(u64)std::atoll(std::getenv("OOT_STORAGE_READ_MB"))<<20):reach);}();
@@ -2345,7 +2336,7 @@ bool WriteDescriptors(Pipeline& pipeline){
                     static const bool whole=std::getenv("OOT_WHOLE_STORAGE_WRITES")!=nullptr;
                     const u64 nvn_size=Cbuf(&stage,r.bank,r.offset+8);if(nvn_size&&!whole)extent=std::min(extent,nvn_size);}
 #ifdef OOT_SHADER_LONGSHOT
-                // Longshot's translator binds every candidate pointer of an access it cannot resolve: 8-byte arguments in
+                // The shader-ls translator binds every candidate pointer of an access it cannot resolve: 8-byte arguments in
                 // the program's own constant buffers. Written ones were each 64 MiB of pending GPU writes, which the game's
                 // threads then waited for and copied back (8 extra submissions a frame). The word after such a pointer is
                 // its size when it looks like one; else the pointer is bare and only its first 64 bytes count as written
@@ -2789,8 +2780,7 @@ void RecordDrawPacket(VkCommandBuffer cmd,void* packet,u64 other_serial){
     const auto* x=p.x;const Op op=(Op)p.op;
     // (OOT_MESH_PREDICATES=0: draws of mesh shader stages are not made conditional - they are drawn whether or not the
     // occlusion test before them passed. On the Steam Deck (RADV, Mesa 26.0) the GPU stopped answering at the first
-    // area with mesh stages and conditional rendering, gfx and compute ring timeouts; with the predicates evaluated on
-    // the CPU it ran - 2026-11-17.)
+    // area with mesh stages and conditional rendering, gfx and compute ring timeouts.)
     static const bool mesh_predicates=[]{const char* e=std::getenv("OOT_MESH_PREDICATES");return e?std::atoi(e)!=0:true;}();
     const bool conditional=p.predicate!=~0u&&(p.mesh!=1||mesh_predicates);
     if(conditional){VkConditionalRenderingBeginInfoEXT ci{VK_STRUCTURE_TYPE_CONDITIONAL_RENDERING_BEGIN_INFO_EXT};ci.buffer=gpu_counters.predicates;ci.offset=p.predicate*4ull;if(p.inverted)ci.flags=VK_CONDITIONAL_RENDERING_INVERTED_BIT_EXT;gpu_counters.begin(cmd,&ci);}
@@ -3015,7 +3005,7 @@ void Draw(const Command& command) {
      if(!fss.empty()&&(*tls_state).stages[1].shader&&std::find(fss.begin(),fss.end(),(*tls_state).stages[1].shader->address)!=fss.end()){tweak.on=true;fast_draw_allowed=false;
         if(!std::strcmp(what,"nowrite"))(*tls_state).depth&=~2ull;else if(!std::strcmp(what,"notest"))(*tls_state).depth&=~3ull;else if(!std::strcmp(what,"colour"))(*tls_state).channel=~0u;
         else if(!std::strncmp(what,"bias",4)){(*tls_state).polygon|=0xfu<<15;(*tls_state).depth_bias[0]=1;(*tls_state).depth_bias[1]=what[4]?(float)std::atof(what+4):16.f;(*tls_state).depth_bias[2]=0;}}}
-    // OOT_EQ_BIAS=<units> (a workaround, off by default; after Longshot's RX_VK_EQ_BIAS): a pass shading with depth EQUAL
+    // OOT_EQ_BIAS=<units> (a workaround, off by default): a pass shading with depth EQUAL
     // after a depth pre-pass tests LESS_OR_EQUAL with that margin towards the camera instead. Our two programs do not
     // yet give the same depth for mesh-drawn objects (doors, vines, ornaments: white holes); 65536 closes them.
     {static const float eq_bias=std::getenv("OOT_EQ_BIAS")?(float)std::atof(std::getenv("OOT_EQ_BIAS")):0.f;
@@ -3063,8 +3053,7 @@ void Draw(const Command& command) {
     if(resolve_bail)return;
     if(indexed_draw&&!index_range.pool){static int told=0;if(told++<16)RT_LOG("draw skipped: index buffer %#llx is not mapped",(unsigned long long)command.x[3]);return;}
     // (a pool without a GPU buffer, or indices past its end: NVIDIA's GPUs read zeros there; AMD's fetch from whatever
-    // address that makes, fault page after page and are reset. Steam Deck, 2026-11-16: the geometry engine faulting on
-    // pages 0x1000, 0x2000, ... as a save loaded.)
+    // address that makes, fault page after page and are reset.)
     if(indexed_draw){
         const u64 index_bytes=command.x[2]<<(command.x[1]<3?command.x[1]:0);
         if(!index_range.buffer||index_bytes>index_range.available){static int told=0;if(told++<16)RT_LOG("draw skipped: index buffer %#llx has %s (%llu indices, %llu bytes left in its pool)",(unsigned long long)command.x[3],
@@ -3257,7 +3246,7 @@ void Draw(const Command& command) {
         pk.stream_mask|=1u<<i;pk.vb[i]=buffer;pk.vo[i]=offset;}
     pk.index_buffer=index_range.buffer;pk.index_offset=index_range.offset;
     pk.op=command.op;std::memcpy(pk.x,command.x,sizeof pk.x);
-    pk.ls_camera=(*tls_state).stages[0].uniforms[0].address;pk.ls_camera_size=(*tls_state).stages[0].uniforms[0].size; // (the vendored upscalers' scene camera: Longshot's "uniform buffer 3" is slot 0 of the vertex stage here, found by OOT_UPSCALER_SCAN)
+    pk.ls_camera=(*tls_state).stages[0].uniforms[0].address;pk.ls_camera_size=(*tls_state).stages[0].uniforms[0].size; // (the vendored upscalers' scene camera: their "uniform buffer 3" is slot 0 of the vertex stage here, found by OOT_UPSCALER_SCAN)
     {static const bool scan=std::getenv("OOT_UPSCALER_SCAN")!=nullptr;static int shown=0; // (which uniform buffer holds the scene's camera: the target's size as floats at 0x120)
      if(scan&&!resolve_worker&&extent.width>=1280&&shown<30)for(u32 st=0;st<5;++st)for(u32 b=0;b<18;++b){const auto& u=(*tls_state).stages[st].uniforms[b];float c[0x230/4];
         if(u.address&&u.size>=0x230&&LsReadSubmitted(u.address,c,sizeof c))for(u32 at=0;at+8<=0x230;at+=4)if(at>=0x100&&c[at/4]==(float)extent.width&&c[at/4+1]==(float)extent.height&&shown++<30)
@@ -3469,11 +3458,11 @@ bool PrewarmPipeline(const plist::Record& rec){
 // indirect: guest address of {x, y, z} workgroup counts written by GPU work in the open batch;
 // they are read on the GPU (vkCmdDispatchIndirect, and copied into the driver bank's +0x4..+0xc).
 // ---- the vendored temporal upscalers (third_party/longshot-upscale; longshot_upscale.cpp) -----------------------------
-// Longshot's chain replaces the gameplay upscale network with NVIDIA DLSS or AMD FSR 3.1. It asks three things of the
+// The chain replaces the gameplay upscale network with NVIDIA DLSS or AMD FSR 3.1. It asks three things of the
 // renderer: each draw into a scene-sized target with its vertex stage's uniform buffer 3 (the camera) and its depth
 // target (LsNoteDraw); the network's dispatch, with its input and output (LsUpscale, from NetworkStandIn); and a call
 // each frame (LsFrame). The scene's colour is RGB9E5 on the console, kept here as RGBA16F; the chain is told
-// B10G11R11, the format Longshot's renderer has there (it samples it through the view it is handed either way).
+// B10G11R11, the format it expects there (it samples it through the view it is handed either way).
 bool LsReadSubmitted(u64 address, void* dst, u64 size) {
     const auto range = LookupAddress(address);
     if (!range.pool || size > range.available || !size) return false;
@@ -3506,8 +3495,7 @@ void LsNoteDraw(Texture* colour, Texture* depth, VkExtent2D extent, u64 camera, 
     ls::SceneDepth(depth);
     mkwvk::temporal_note_scene_draw(LsColour(*colour), extent.width, extent.height, ls::Texture(*depth), camera, camera_size);
 }
-// A skinned draw into the scene, for the chain's actor motion (Longshot's vk_draw.cpp skin_check, for this renderer's
-// state): the game's characters and what moves by itself are indexed draws of one vertex stream - the position at
+// A skinned draw into the scene, for the chain's actor motion: the game's characters and what moves by itself are indexed draws of one vertex stream - the position at
 // attribute 0 (RGB32F or RGBA16F), the weights at 4 (and 5), the joints at 6 (and 7), the bone palette (3 x 4 matrices)
 // in the vertex stage's uniform slot 3 and the object's origin in slot 1 (at 0x40). What it reads is the state of the
 // draw being resolved, so a thread resolving ahead fills it too; the executor notes it when the draw is committed.
@@ -3580,7 +3568,7 @@ bool LsUpscale(Texture& in, Texture& out, u64 key) {
         mkwvk::Texture* lin = LsColour(in); mkwvk::Texture* lout = LsColour(out);
         TextureView storage; storage.swizzle[0] = 2; storage.swizzle[1] = 3; storage.swizzle[2] = 4; storage.swizzle[3] = 5; // (a storage view: identity)
         const VkImageView in_view = ImageView(in), out_view = ImageView(out, storage);
-        // (as Longshot's renderer: FSR 3.1's own path and frame generation's inputs first, then the chain - with no engine
+        // (FSR 3.1's own path and frame generation's inputs first, then the chain - with no engine
         // it makes frame generation's motion and leaves the picture to the network)
         // (the pass in the upscale's place at 100%: the same size in and out, the scene's sqrt-encoded view (64) into the
         // picture (63). The chain takes an equal-sized pass only when told it is the gameplay one)
@@ -3601,7 +3589,7 @@ void LsFrame() {
 // ---- the game's neural upscaler, where its matrix multiplies are slow --------------------------------------
 // OoT upscales movies and gameplay with networks of compute passes built on the console's matrix unit (HMMA). The
 // translator expands each multiply in software: fine on NVIDIA, but on AMD (the Steam Deck) a pass took up to
-// 113 ms and its pipeline 3.5 minutes to build (a black screen at 3 fps). There, as Hookshot does (b306c4d), the
+// 113 ms and its pipeline 3.5 minutes to build (a black screen at 3 fps). There the
 // network's passes are left out and the pass writing the output image becomes a linear upscale of its input: the
 // largest colour texture the pass samples, into the largest image it writes (not also sampled).
 // OOT_NETWORKS=1: always run them; =0: always the stand-in (also on NVIDIA, to compare).
@@ -3669,8 +3657,7 @@ void NetworkStandIn(ShaderVariant& v,bool inputs_only=false){ // (inputs_only: t
     // network writes the last image's bytes as they are (a storage view has no sRGB encoding); a blit into an sRGB image
     // encodes them once more, and the title was pale (frame means over the same 40 s: 101 against the network's 50).
     // The last step goes through the same filter with the values as they are. OOT_STANDIN_TITLE=0: a blit as before.
-    // (NVIDIA only by default: on a Steam Deck (RADV) the first draw that sampled the image written this way never
-    // finished, 2026-11-16 runs 10 and 11. There the title stays a blit, pale.)
+    // (NVIDIA only by default: on a Steam Deck (RADV) the first draw that sampled the image written this way never finished. There the title stays a blit, pale.)
     static const bool title_curve=std::getenv("OOT_STANDIN_TITLE")?std::atoi(std::getenv("OOT_STANDIN_TITLE"))!=0:Vk().properties.vendorID==0x10DE;
     if((in->format==64&&out->format==63)||(title_curve&&in->format==61&&out->format==56)){
         const VkDescriptorSetLayout layout=UpscaleSetLayout();
@@ -3750,7 +3737,7 @@ void Dispatch(u32 gx,u32 gy,u32 gz,u64 indirect=0){
         VkPipelineShaderStageRequiredSubgroupSizeCreateInfo pin;PinSubgroup(ci.stage,pin);
         // AMD (RADV's optimizer): OoT's largest compute programs (300k+ SPIR-V words) took up to 3.5 minutes to build on the
         // Steam Deck, the game frozen meanwhile. Programs past OOT_NOOPT_WORDS (40000; 0: never) are built without the
-        // optimizer first (from Hookshot f414a76), and optimized on a worker, which takes over when done.
+        // optimizer first, and optimized on a worker, which takes over when done.
         static const u64 noopt_words=std::getenv("OOT_NOOPT_WORDS")?std::strtoull(std::getenv("OOT_NOOPT_WORDS"),nullptr,10):40000;
         // (NVIDIA's driver took as long without the optimizer: 27.8 s against 28.7 s for a cold start's 58 programs)
         bool quick=vk.properties.vendorID==0x1002&&noopt_words&&v.compiled.spirv.size()>noopt_words;
@@ -4490,7 +4477,7 @@ void ReportRenderCounter(u32 counter,u64 address,bool flag_applied) {
     // ornaments on a shield, prompts), and the report after that draw puts the word back to 0. The 0 was written when the
     // batch completed, a frame later, over the game's next request, and was remembered as the word's value for good:
     // those draws never ran again, and their depth-only pre-pass left holes that bloom blew up to white. It is written
-    // here, in command order, as Longshot's replay does (vk_replay.cpp, NOP_REPORT_COUNTER). OOT_FLAG_REPORTS_LATE=1:
+    // here, in command order. OOT_FLAG_REPORTS_LATE=1:
     // as before.
     {static const bool late=std::getenv("OOT_FLAG_REPORTS_LATE")!=nullptr,dynamic=std::getenv("OOT_DYNAMIC_RESOLUTION")!=nullptr;
      if(counter!=1&&!late&&!dynamic){
@@ -4502,7 +4489,7 @@ void ReportRenderCounter(u32 counter,u64 address,bool flag_applied) {
         PrepareHostWrite(address,16);
         out[0]=0;out[1]=stamp;
         return;}}
-    // A samples count is only given to the game when it is sure (Longshot's rule, f3fe1763/cd906265): the game leaves out
+    // A samples count is only given to the game when it is sure: the game leaves out
     // what reads 0, and a wrong 0 takes away something the player sees - here an object's shading for a frame, its
     // depth-only pre-pass left as a hole that bloom blew up (objects glowing for single frames, one in ten frames in the
     // woods). Sure is a run of the game's bounding boxes: depth-only draws that all ran. A run with a mesh draw, a draw
@@ -4777,8 +4764,7 @@ struct ResolvePool {
             // (groups follow each other within a frame: spin through the gaps, sleep between frames)
             int spins=0;u64 now;
             while((now=generation.load())==seen){
-                // (0 by default since 2026-11-19: helpers that spun 20000 pauses between groups took cores from the game's own thread -
-                // 45 against 54 fps with the game held to 6 CPU threads, no difference with 16)
+                // (0 by default: spinning helpers take cores from the game's own threads on small CPUs)
                 static const int spin_limit=std::getenv("OOT_RESOLVE_SPIN")?std::atoi(std::getenv("OOT_RESOLVE_SPIN")):0;
                 if(++spins<spin_limit){
 #if defined(__x86_64__)||defined(__i386__)
@@ -4885,9 +4871,7 @@ void ExecuteSegmentsParallel(const std::vector<ParallelSegment>& segments,const 
     // white light in a house's doorway (a flash). Which step goes wrong is not found yet (not the mesh draws or clears
     // among them, not the recorder thread, uploads, fences, image sharing or the counter rings); in order there is none
     // in 4,500 frames. It costs ~8% of the frame rate in Kokiri Forest. OOT_PARALLEL_DEPTH_PASSES=1: resolved ahead too.
-    // (2026-11-16: with the game's occlusion reports no longer counted - OcclusionQueries above - these groups show no such
-    // frame resolved ahead either: 0 in 5,300 frames at the door, 0 spikes in the woods. So the fault lay in the counts
-    // of runs resolved ahead, and they are resolved ahead again unless the counts are on. OOT_SERIAL_DEPTH_PASSES=1: in order.)
+    // (The fault is in the counts of runs resolved ahead, so they are resolved ahead unless the counts are on. OOT_SERIAL_DEPTH_PASSES=1: in order.)
     // (CPU counts, OcclusionOnCpu: each report's queries are taken in command order as it is committed, so groups resolved
     // ahead count right: they are resolved ahead with the counts on too)
     {static const bool all=std::getenv("OOT_PARALLEL_DEPTH_PASSES")!=nullptr||((!OcclusionQueries()||OcclusionOnCpu())&&std::getenv("OOT_SERIAL_DEPTH_PASSES")==nullptr);
@@ -4983,10 +4967,8 @@ void ExecuteSegmentsParallel(const std::vector<ParallelSegment>& segments,const 
         for(const auto& [file,line]:out.reasons){++parallel_stats.bails;++parallel_stats.why[{file,line}];}
         if(kept){
             // The GPU starts on a long group's first lists while the rest are committed (as SubmitWhileRecording does
-            // between the queue's segments; a group holds the batch lock from end to end). Castle Town's main pass was 7 ms
-            // of committing with nothing submitted, then 11 ms of GPU work in one batch that the game's next frame
-            // waited for (Steam Deck, 2026-11-17). OOT_GROUP_SUBMIT_US=<us> (0: only between groups).
-            // (1.5 ms since 2026-11-20: with 0.5 the Deck submitted 30 times a frame, each costly in the kernel - see SubmitWhileRecording)
+            // between the queue's segments; a group holds the batch lock from end to end). OOT_GROUP_SUBMIT_US=<us> (0: only between groups).
+            // (1.5 ms: each submission is costly in the kernel - see SubmitWhileRecording)
             static const u64 every=std::getenv("OOT_GROUP_SUBMIT_US")?std::strtoull(std::getenv("OOT_GROUP_SUBMIT_US"),nullptr,10)*1000:PoolsInGpuMemory()?1'500'000:0;
             if(every&&k+1<segments.size()){
                 static auto last=std::chrono::steady_clock::now();static u64 flushes_seen=0;

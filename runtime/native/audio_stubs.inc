@@ -1,5 +1,5 @@
-// nn::audio imports Hookshot's renderer does not model (effects other than reverb/limiter/aux, streams):
-// answered as Hookshot's build answers unimplemented imports - logged once, result 0 - instead of running the
+// nn::audio imports the renderer does not model (effects other than reverb/limiter/aux, streams):
+// logged once, result 0 - instead of running the
 // SDK's code on a renderer config the HLE does not lay out. Generated from the game's import list.
 AUDIO_NATIVE("_ZN2nn5audio10AddCaptureEPNS0_19AudioRendererConfigEPNS0_11CaptureTypeEPNS0_10SubMixTypeEPvm") { AudioStubLog("_ZN2nn5audio10AddCaptureEPNS0_19AudioRendererConfigEPNS0_11CaptureTypeEPNS0_10SubMixTypeEPvm"); std::memset(&c->v[0], 0, 16); Ret(c, 0); }
 AUDIO_NATIVE("_ZN2nn5audio10AddCaptureEPNS0_19AudioRendererConfigEPNS0_11CaptureTypeEPNS0_12FinalMixTypeEPvm") { AudioStubLog("_ZN2nn5audio10AddCaptureEPNS0_19AudioRendererConfigEPNS0_11CaptureTypeEPNS0_12FinalMixTypeEPvm"); std::memset(&c->v[0], 0, 16); Ret(c, 0); }

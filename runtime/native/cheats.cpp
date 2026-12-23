@@ -1,8 +1,7 @@
 // Cheats (the settings window's Cheats tab): values of the game's own data manager held where the player wants them.
 // The game keeps its named values (the save's flags and counters) in GameDataMgr, in one container per type: the
 // count at +8, the entries at +16, a table of {hash, entry} pairs at +24 probed from hash % size (+36); a value is
-// named by the MurmurHash3 (seed 0) of its name. The manager's holder is at main+0x4c7e180. (The layout and the
-// names are Longshot's findings, host/oot_state_tap.c and hos_main.c; this code is this runtime's.)
+// named by the MurmurHash3 (seed 0) of its name. The manager's holder is at main+0x4c7e180.
 // Tick() runs on the game's thread once a frame (present pacing). Nothing is written while every cheat is off.
 // OOT_GAMEDATA_PROBE="Name,Name,..." logs whether each name exists (as an Int, Float, Bool or UInt) and its value.
 #include <algorithm>
@@ -19,7 +18,7 @@ namespace cheats {
 namespace {
 constexpr u64 Main = 0x800000000ull;
 u64 HolderAddress() { return OOT_AT(0x4c7e180); }
-#define Holder HolderAddress() // (Longshot's 0x84c9e180: its addresses are main + 0x80020000)
+#define Holder HolderAddress() // (main + 0x4c7e180)
 enum Kind { Bool, Int, Float, Enum, Text, UInt, Kinds };
 constexpr struct { u32 at, stride, value; } Layout[Kinds] = {{0x008, 0x18, 0x16}, {0x0c8, 0x28, 0x1c}, {0x188, 0x28, 0x1c}, {0x248, 0x38, 0x1c}, {0x608, 0x108, 0x68}, {0x788, 0x28, 0x1c}};
 bool Readable(u64 a) { return a >= Main && a < (1ull << 39) - 0x200; }

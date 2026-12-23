@@ -185,8 +185,7 @@ void CreateDevice(VulkanContext& vk) {
         // (the graphics stages the GPU can hold to 32 lanes too are: RDNA 2's fragment, task and mesh stages. The ones it
         // cannot, its vertex stage, run at the device's size, and are translated for that: shader_compiler_ls.cpp)
         const bool sizes = have.subgroupSizeControl && limits.minSubgroupSize <= 32 && limits.maxSubgroupSize >= 32 && vk.subgroup_size != 32 && !(e && !std::atoi(e));
-        // (graphics stages: opt-in, OOT_PIN_GRAPHICS=1. With it on, a Steam Deck hung at the title's first frame in three
-        // runs of three, 2026-11-16 runs 10-12; without it run 9 reached gameplay.)
+        // (graphics stages: opt-in, OOT_PIN_GRAPHICS=1. With it on, a Steam Deck hangs at the title.)
         static const bool graphics = std::getenv("OOT_PIN_GRAPHICS") && std::atoi(std::getenv("OOT_PIN_GRAPHICS")) != 0;
         vk.pin_stages = sizes ? (graphics ? limits.requiredSubgroupSizeStages : limits.requiredSubgroupSizeStages & (u32)VK_SHADER_STAGE_COMPUTE_BIT) : 0;
         if (!graphics) vk.subgroup_max = 32; // (no stage is translated for wider subgroups either)
@@ -261,12 +260,9 @@ void CreateDevice(VulkanContext& vk) {
     VkPhysicalDeviceRobustness2FeaturesEXT robustness{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT};
     if(vk.buffer_float32_atomic_add)robustness.pNext=&atomic_float;
     robustness.nullDescriptor=VK_TRUE;
-    // Bounds-checked buffer access: reads past a bound range return zero. NVIDIA pays heavily for it (Hookshot measured
-    // 50%+ lower frame rates there: their issues 394, 418, 419), so it is on elsewhere only. OOT_ROBUST=0/1 forces it.
-    // Intel Arc: characters and scenery flickered between their colours and solid yellow or orange in Kokiri Forest; a
-    // player's own set of switches cured it on an A770 (GitHub issue 23): isnan tested by its bits, gathers with the
-    // subpixel offset, the mesh stand-in's culling kept, and no bounds-checked buffer access. Those are Intel's defaults
-    // now (each switch still overrides).
+    // Bounds-checked buffer access: reads past a bound range return zero. NVIDIA pays heavily for it, so it is on elsewhere only. OOT_ROBUST=0/1 forces it.
+    // Intel Arc needs, against scenery flickering yellow and orange: isnan tested by its bits, gathers with the
+    // subpixel offset, the mesh stand-in's culling kept, and no bounds-checked buffer access. Each switch overrides.
     const bool intel = vk.properties.vendorID == 0x8086;
     if (intel) {
 #ifdef _WIN32

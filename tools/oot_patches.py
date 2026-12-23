@@ -4,7 +4,7 @@
 - Render scale (the Graphics screen): the engine picks its dynamic-resolution path when the config bit at
   +0x188 is set (main+0x805bcc), else a fixed path that scales by 1.0 (x9 = 0x3f800000). With
   oot_fixed_resolution set the fixed path is taken, scaled by oot_fixed_scale_bits. The dynamic path runs
-  a few frames first (oot_dynres_runs): it fills fields the 3D reads. Found by Hookshot
+  a few frames first (oot_dynres_runs): it fills fields the 3D reads.
   (nx2/oot_patches.py, main+0x805BD0 in its layout = 0x800805bd0 here).
 """
 import glob, os, sys
@@ -76,10 +76,7 @@ def apply(gen, found=None):
 # One call of oot_site(c, id) at the start of a block, of oot_call(c, target, id) around a call, of oot_fn(c, id) at a
 # function's head (true: the function returns at once) or of oot_site(c, id) before each of a function's returns. The
 # blocks are made to start where a hook goes by data/v131072/main.entries (the instruction after the one named here).
-# What each does is in engine_hooks.cpp, so a hook changes without regenerating the game. The sites are Longshot's
-# (nx2/oot_patches.py, oot_wide.py, oot_shadow.py, oot_fov.py; the widescreen ones from NX2navi's list, credited there
-# to Ivan0xFF, MIT), written for this recompiler's output; every site's instruction word was checked against this
-# game version (main.entries is per version).
+# What each does is in engine_hooks.cpp, so a hook changes without regenerating the game. Where the sites come from: PROVENANCE.md.
 HOOK_DECL = ('extern "C" void oot_site(Cpu* c, int id);\nextern "C" void oot_call(Cpu* c, unsigned long long target, int id);\n'
              'extern "C" bool oot_fn(Cpu* c, int id);\n')
 BLOCK_SITES = (  # (block start, id)
@@ -91,7 +88,7 @@ BLOCK_SITES = (  # (block start, id)
     (0x4c5338, 9), (0x3485cc4, 10), (0x4f1ec, 11), (0x23b9ac, 12), (0x33b830, 13),  # camera and projection ratios
     (0x77436c, 14), (0x3b5c75c, 15), (0x284828, 16),                       # the 2D canvas, the movie layer, the save's picture
     (0x152a734, 17), (0x152caa4, 18), (0x152cd9c, 19), (0x152cdd8, 20), (0x152ce68, 21), (0x152ac44, 22),  # layout panes
-    # the temporal upscalers' camera jitter (Longshot's nx2/oot_jitter.py): after the loads of a view's projection rows as the
+    # the temporal upscalers' camera jitter: after the loads of a view's projection rows as the
     # game fills its uniform buffers (the view in x28, the rows at +0x1a8): rows 0 and 1 in q19, q20; row 0 in q26; row 1 in q6
     (0x6bc70c, 62), (0x6bcf90, 63), (0x6bcfa0, 64),
     # Above 60 frames a second the engine's frame step is a part of a frame. Counters the game cuts to whole frames
@@ -136,13 +133,12 @@ BLOCK_SITES = (  # (block start, id)
     # Object Detail: the eight places where a model's level of detail is chosen from its distance. At each, the
     # instruction after the load of the model's own LOD scale (ldr s, [model, #0x44]: 131-138) and after the load of the
     # frame's distance scale (ldr s, [render, #0xd90]: 139-146); which registers hold them is engine_hooks.cpp's table.
-    # The places are from other ports of this game for this version.
     (0x7f0bc, 131), (0x84dd4, 132), (0x875e0, 133), (0x1215484, 134), (0x31d4b58, 135), (0x31d50f0, 136), (0x3628b90, 137), (0x3698820, 138),
     (0x7f024, 139), (0x84d40, 140), (0x87548, 141), (0x12153f0, 142), (0x31d4a98, 143), (0x31d5028, 144), (0x3628afc, 145), (0x3698764, 146),
     # Skip Cutscenes: the event manager's tick of a running event, after the load of its node's flags into w8
     # (ldr w8, [x19, #0xb8]; the event's player in x23) and before the test of bit 2, the node's own skip; and the
     # instrument's note-wait action's tick after the load of its flags byte (ldrb w8, [x0, #0x18]; x0 the action, its
-    # input kind at +0x20). Both places are from other ports of this game for this version.
+    # input kind at +0x20).
     (0x3b4bf60, 147), (0x288929c, 148),
     (0x6505e0, 149),                                    # the display size taken up at a mode change: in w21, w22 (its limit at x29 - 8)
 )

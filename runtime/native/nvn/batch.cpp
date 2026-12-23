@@ -270,11 +270,7 @@ bool only_draws_since_full = false, draw_begin_pending = false;
 // OOT_RELAXED_PASS_BARRIERS=1: passes that follow only draw passes start with the fragment-stage barrier.
 bool RelaxedPassBarriers() { static const bool on = [] { const char* e = std::getenv("OOT_RELAXED_PASS_BARRIERS"); return e && std::atoi(e) != 0; }(); return on; }
 
-// ---- clears in the pass that follows (OOT_PASS_CLEARS=0: off) ----
-// On since 2026-12-23: in the Market 276 full barriers a frame become 236 and the GPU's time 10.91 ms for 11.18 at 4K
-// on an RTX 4070 (a barrier over the graphics stages costs it about 6 us: with none at all, which is not correct,
-// it measured 9.55 ms). The frame rate there is the same, the CPU side being the limit (81.1 and 81.2 fps).
-// A clear of a draw target was its own piece of work: the open pass ended, a full barrier, the clear, and a new pass with
+// ---- clears in the pass that follows (OOT_PASS_CLEARS=0: off) ---- Alone, a clear of a draw target is its own piece of work: the open pass ends, a full barrier, the clear, and a new pass with
 // another full barrier for the draws into it. Held instead, it becomes the first command of the next pass when that pass
 // draws into the cleared view at its size (as the other renderer of this game does); in every other case - other work,
 // a submission, the pass already open, a different target - it is recorded as before, ahead of that.
@@ -341,9 +337,7 @@ void RecorderLoop() {
         // A driver may record straight into write-combined GPU memory (Mesa's RADV does: its command stream). Such
         // stores sit in this core's write-combining buffers until something evicts them, and nothing in this loop
         // did: the thread that submits the buffer, on another core, handed the GPU a command stream whose last
-        // lines were not there yet. Steam Deck: command-processor and index-fetch page faults and ring timeouts
-        // within seconds of the title in every run with this thread, none with its path run on the executor's
-        // thread (2026-11-17). The fence evicts them before the item counts as recorded.
+        // lines were not there yet. On a Steam Deck that is a page fault or a ring timeout within seconds. The fence evicts them before the item counts as recorded.
 #if defined(__x86_64__) || defined(__i386__)
         static const bool fence = std::getenv("OOT_RECORD_NO_FENCE") == nullptr;
         if (fence) _mm_sfence();
@@ -378,8 +372,7 @@ void PushAsync(const AsyncItem& item) {
     auto& q = async_queue;
     // (OOT_ASYNC_INLINE=1: the recorder's path, on this thread; =0: the recorder thread. On a CPU of 8 threads or fewer -
     // a Steam Deck - that is the default: there the executor stood a seventh of its time waiting for the recorder at
-    // the points that need its draws recorded (every mesh draw of the compute fallback is one), which cost what the
-    // thread saved: Castle Town 35.6 ms a frame of executor time inline against 37.2 with the thread, 2026-11-17.)
+    // the points that need its draws recorded (every mesh draw of the compute fallback is one), which costs more than the thread saves.)
     static const bool inline_mode = [] { const char* e = std::getenv("OOT_ASYNC_INLINE"); return e ? std::atoi(e) != 0 : std::thread::hardware_concurrency() <= 8; }();
     if (inline_mode) { item.run(item.cmd, item.packet, item.serial); return; }
     std::call_once(q.started, [] { std::thread(RecorderLoop).detach(); });
@@ -433,11 +426,7 @@ void BatchTraceNote(const char* text) { if (batch_trace_fd >= 0 && batch_trace_i
 // has no buffer left to end in (a pool is one thread's at a time: BatchPool; eight pools, so the executor can be
 // several passes ahead), and every other use of the pools (opening a batch, a split for hoisted work, submitting)
 // first waits for the recorder as before.
-// Off because it gains nothing that can be measured (Ryzen 5700X, RTX 4070, the Market at half render scale,
-// 2026-12-23): the executor is in the game's queues for 9.88 ms a frame with =16 and 10.00 without (three pairs),
-// 12.22 against 12.21 ms a frame. The waits it saves (1.1 -> 0.75 ms) come back as the new buffers' own cost and as
-// longer waits where everything recorded is needed, at each submit. It ran the Market, Hyrule Field, the castle's
-// approach, Kokiri Forest and the Deku Tree without a fault (with two pools).
+// Off: the waits it saves come back as the new buffers' own cost and as longer waits at each submit.
 void AsyncEndPass(VkCommandBuffer cmd, void*, u64) { vkCmdEndRendering(cmd); VK_CHECK(vkEndCommandBuffer(cmd)); }
 u64 handed_until[CommandPools]{}; // (per pool: the recorder's queue position after the last buffer of it handed over)
 u64 stat_handoffs = 0;
@@ -1501,7 +1490,7 @@ void WaitForWrites(u64 address, u64 size) {
     std::lock_guard lock{BatchMutex()};
     if (TimelineOn()) tl_end.locked = TimelineMs();
     RecallDeviceAhead(address, size);
-    {   // OOT_READBACK_LATE=<rule>[,<rule>...] (after Longshot's readback_late.h): reads that do not wait for the GPU work
+    {   // OOT_READBACK_LATE=<rule>[,<rule>...]: reads that do not wait for the GPU work
         // writing them; the game then reads what memory holds, the results of the work before. Rules: `newest`, the
         // range's writer is the open batch or the newest submission (the game invalidates right after submitting the
         // work that fills the range: on the console it could not count on that work being done either); <hex size>,
@@ -1511,7 +1500,7 @@ void WaitForWrites(u64 address, u64 size) {
         // queued for the batch lock (AnnounceRead); with those left to the reads it is part of +9% in the Market.
         struct Rules { bool newest = false; std::vector<u64> sizes; };
         static const Rules rules = [] { Rules r; const char* e = std::getenv("OOT_READBACK_LATE");
-            // (on by default where the GPU shares the system's memory - the Steam Deck: Longshot measured +20% there; =0: off)
+            // (on by default where the GPU shares the system's memory - the Steam Deck; =0: off)
             if (!e) e = Vk().properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? "newest" : "3980"; // (elsewhere the two ranges the game reads every frame) if (!std::strcmp(e, "0")) e = "";
             for (const char* p = e; p && *p;) { if (!std::strncmp(p, "newest", 6)) r.newest = true; else if (const u64 n = std::strtoull(p, nullptr, 16)) r.sizes.push_back(n);
                 p = std::strchr(p, ','); if (p) ++p; }
