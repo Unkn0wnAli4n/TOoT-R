@@ -159,6 +159,10 @@ struct LockWaiter {
     Waiter* w;
 };
 std::list<LockWaiter> lock_waiters;
+// How many threads are queued for a mutex here, or about to be: raised before the mutex word is looked at, so that an
+// unlock made without the kernel's lock (FastUnlock) and a thread queueing at the same moment cannot both miss each
+// other - the unlock writes the word and then reads this, the queueing thread raises this and then reads the word.
+std::atomic<u32> lock_waiter_count{0};
 struct KeyWaiter {
     u64 key;
     u64 addr;
@@ -177,7 +181,7 @@ void ReleaseMutex(u64 addr) {
         return;
     }
     const LockWaiter next = *it;
-    lock_waiters.erase(it);
+    lock_waiters.erase(it); lock_waiter_count.fetch_sub(1, std::memory_order_seq_cst);
     const bool more = std::any_of(lock_waiters.begin(), lock_waiters.end(), [&](auto& lw) { return lw.addr == addr; });
     __atomic_store_n(U32At(addr), next.tag | (more ? HandleWaitMask : 0), __ATOMIC_SEQ_CST);
     next.w->woken = true;
@@ -190,14 +194,73 @@ bool AcquireOrQueue(u64 addr, u32 tag, Waiter* w) {
     // One atomic update, as the console kernel does: guest code releases the mutex in user mode
     // without the kernel lock, and a release between a failed acquire and setting the waiter
     // bit left "no owner, waiters" (0x40000000) that no unlock ever cleared (boot hangs).
+    lock_waiter_count.fetch_add(1, std::memory_order_seq_cst);
     u32 value = __atomic_load_n(U32At(addr), __ATOMIC_SEQ_CST);
     for (;;) {
         const u32 next = value == 0 ? tag : (value | HandleWaitMask);
         if (__atomic_compare_exchange_n(U32At(addr), &value, next, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) break;
     }
-    if (value == 0) return true;
+    if (value == 0) { lock_waiter_count.fetch_sub(1, std::memory_order_seq_cst); return true; }
     lock_waiters.push_back({addr, tag, w});
     return false;
+}
+
+// A mutex that was released without the kernel's lock while threads were queued for it here: its first waiter gets
+// it if it is still free, else its holder is marked to come to the kernel when it unlocks. k_lock held.
+void Rearbitrate(u64 addr) {
+    for (;;) {
+        auto it = std::find_if(lock_waiters.begin(), lock_waiters.end(), [&](auto& lw) { return lw.addr == addr; });
+        if (it == lock_waiters.end()) return;
+        u32 value = __atomic_load_n(U32At(addr), __ATOMIC_SEQ_CST);
+        if (value == 0) {
+            const bool more = std::any_of(std::next(it), lock_waiters.end(), [&](auto& lw) { return lw.addr == addr; });
+            if (!__atomic_compare_exchange_n(U32At(addr), &value, it->tag | (more ? HandleWaitMask : 0), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) continue;
+            Waiter* w = it->w;
+            lock_waiters.erase(it); lock_waiter_count.fetch_sub(1, std::memory_order_seq_cst);
+            w->woken = true; w->cv.notify_one();
+            return;
+        }
+        if (value & HandleWaitMask) return;
+        if (__atomic_compare_exchange_n(U32At(addr), &value, value | HandleWaitMask, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) return;
+    }
+}
+
+// The game's job threads share one queue under one mutex that is held for about a microsecond and taken thousands
+// of times a frame, by six threads at once. Queueing here for it meant sleeping, and being handed the mutex in turn
+// by an unlock that came through the kernel's lock: 23 us for each of ~600 contended acquisitions a frame, a third
+// of the main thread's and of each of those workers' time (the Market). With OOT_LOCK_SPIN_US=<us> a contended lock
+// first watches the word that long for the holder to let go, and an unlock with nobody queued here writes the word
+// free without the kernel's lock: whoever sees it first takes it in the game's own code. At 40 the time those
+// threads stand in the lock call falls from 189 ms to 14 ms in every 100 ms. Off unless asked for: the frame rate is
+// the same either way while the renderer's executor is what a frame waits for (2026-12-23); to be tried again when
+// it no longer is.
+long LockSpinUs() {
+    static const long us = [] { const char* e = std::getenv("OOT_LOCK_SPIN_US"); return e ? std::atol(e) : 0L; }();
+    return us;
+}
+// Returns true when the mutex was released here (nobody was queued for it).
+bool FastUnlock(u64 addr) {
+    if (LockSpinUs() <= 0 || lock_waiter_count.load(std::memory_order_seq_cst) != 0) return false;
+    __atomic_store_n(U32At(addr), 0u, __ATOMIC_SEQ_CST);
+    if (lock_waiter_count.load(std::memory_order_seq_cst) != 0) { // (a thread was queueing meanwhile: it may have seen the mutex held)
+        std::lock_guard lock{k_lock};
+        Rearbitrate(addr);
+    }
+    return true;
+}
+// Returns true when the word stopped saying "held by owner, with waiters" while watched: the caller tries again.
+bool SpinForLock(u64 addr, u32 owner) {
+    const long us = LockSpinUs();
+    if (us <= 0) return false;
+    const u32 held = owner | HandleWaitMask;
+    const auto until = Clock::now() + std::chrono::microseconds(us);
+    for (;;) {
+        for (int i = 0; i < 16; ++i) {
+            if (__atomic_load_n(U32At(addr), __ATOMIC_RELAXED) != held) return true;
+            __builtin_ia32_pause();
+        }
+        if (Clock::now() >= until) return false;
+    }
 }
 
 // ---- address arbitration (WaitForAddress / SignalToAddress) -----------------------------------
@@ -776,8 +839,10 @@ u32 SvcArbitrateLockImpl(Cpu* c) {
     const u32 owner = (u32)c->x[0];
     const u64 addr = c->x[1];
     const u32 tag = (u32)c->x[2];
+    if (SpinForLock(addr, owner)) return ResultSuccess;
     std::unique_lock lock{k_lock};
-    if (__atomic_load_n(U32At(addr), __ATOMIC_SEQ_CST) != (owner | HandleWaitMask)) return ResultSuccess;
+    lock_waiter_count.fetch_add(1, std::memory_order_seq_cst); // (before the word is read: see lock_waiter_count)
+    if (__atomic_load_n(U32At(addr), __ATOMIC_SEQ_CST) != (owner | HandleWaitMask)) { lock_waiter_count.fetch_sub(1, std::memory_order_seq_cst); return ResultSuccess; }
     Waiter w; w.lr = c->x[30]; w.thread = current_thread;
     lock_waiters.push_back({addr, tag, &w});
     StartHangWatch();
@@ -786,6 +851,7 @@ u32 SvcArbitrateLockImpl(Cpu* c) {
 }
 
 u32 SvcArbitrateUnlockImpl(Cpu* c) {
+    if (FastUnlock(c->x[0])) return ResultSuccess;
     std::lock_guard lock{k_lock};
     ReleaseMutex(c->x[0]);
     return ResultSuccess;
@@ -1280,6 +1346,50 @@ void rt_svc(Cpu* c, u32 imm) {
             pthread_getname_np(pthread_self(), n, sizeof n);
 #endif
             mine = std::strncmp(n, svc_time, std::strlen(svc_time)) == 0; } return mine == 1; }(), imm, c};
+    // OOT_GUEST_TIMELINE=<file> (diagnostic): every system call of every game thread that took 3 us or longer, in a
+    // 100 ms window 30 s after the first call, as "thread start-us end-us call caller callers..." lines.
+    static const char* guest_timeline = std::getenv("OOT_GUEST_TIMELINE");
+    struct SvcSpan {
+        bool on = false; u32 imm; u64 chain[5]{}; std::chrono::steady_clock::time_point t0;
+        static std::chrono::steady_clock::time_point Origin() { static const auto o = std::chrono::steady_clock::now(); return o; }
+        SvcSpan(bool wanted, u32 i, Cpu* c) : imm(i) {
+            if (!wanted) return;
+            t0 = std::chrono::steady_clock::now();
+            const double at = std::chrono::duration<double>(t0 - Origin()).count();
+            if (at < 30.0 || at > 30.1) { if (at > 30.3) Flush(); return; }
+            on = true; chain[0] = c->x[30]; chain[4] = i == 0x1a ? c->x[1] : c->x[0]; // (last: the address locked, unlocked or waited on)
+            u64 fp = c->x[29];
+            for (int d = 1; d < 4 && fp && fp % 8 == 0 && fp >= 0x1000 && fp < (1ull << 47); ++d) {
+                u64 next = 0, ret = 0;
+                std::memcpy(&next, reinterpret_cast<void*>(fp), 8); std::memcpy(&ret, reinterpret_cast<void*>(fp + 8), 8);
+                if (!ret) break;
+                chain[d] = ret;
+                if (next <= fp) break;
+                fp = next;
+            }
+        }
+        static std::string& Mine() { static thread_local std::string lines; return lines; }
+        static void Flush() {
+            auto& lines = Mine(); if (lines.empty()) return;
+            static std::mutex m; std::lock_guard l{m};
+            if (FILE* f = std::fopen(guest_timeline, "a")) { std::fwrite(lines.data(), 1, lines.size(), f); std::fclose(f); }
+            lines.clear();
+        }
+        ~SvcSpan() {
+            if (!on) return;
+            const auto now = std::chrono::steady_clock::now();
+            const double a = std::chrono::duration<double, std::micro>(t0 - Origin()).count() - 30e6, b = std::chrono::duration<double, std::micro>(now - Origin()).count() - 30e6;
+            if (b - a < 3 && imm != 0x1a && imm != 0x1b && imm != 0x35) return;
+            char n[32] = {}, line[256];
+#ifdef __linux__
+            pthread_getname_np(pthread_self(), n, sizeof n);
+#endif
+            for (char& ch : n) if (ch == ' ') ch = '_';
+            std::snprintf(line, sizeof line, "%s %.1f %.1f %#x %#llx %#llx %#llx %#llx %#llx\n", n[0] ? n : "?", a, b, imm, (unsigned long long)chain[0], (unsigned long long)chain[1],
+                          (unsigned long long)chain[2], (unsigned long long)chain[3], (unsigned long long)chain[4]);
+            Mine() += line;
+        }
+    } svc_span{guest_timeline && current_thread, imm, c};
     static const bool trace = std::getenv("OOT_TRACE_SVC") != nullptr;
     if (trace)
         std::fprintf(stderr, "[svc] %#x(%#llx, %#llx, %#llx, %#llx) from %s\n", imm, (unsigned long long)c->x[0],
