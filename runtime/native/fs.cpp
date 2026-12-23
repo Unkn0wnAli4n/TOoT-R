@@ -43,7 +43,14 @@ struct RomEntry {
 
 struct NupRomFs {
     int fd = -1;
-    std::unordered_map<std::string, RomEntry> entries; // "/a/b" -> entry; "/" is the root
+    using Map = std::unordered_map<std::string, RomEntry>;
+    Map entries; // "/a/b" -> entry; "/" is the root. The game's own files (Open), then with the mods' over them (AddMods)
+    // Mods can be switched while the game runs (ReloadMods): the files as they are looked up are a map of its own,
+    // made again from the game's files and the mods now on, and put in place whole. The maps before it stay (what
+    // was found in one is still read from it), a few megabytes each time the player changes the mods.
+    Map base;                               // the game's files alone
+    std::atomic<const Map*> live{nullptr};  // what Find looks in
+    std::vector<std::unique_ptr<Map>> maps; std::mutex reload_mutex;
 
     static std::string Join(const std::string& dir, const std::string& name) {
         return dir == "/" ? "/" + name : dir + "/" + name;
@@ -128,7 +135,19 @@ struct NupRomFs {
         // opened, Contents below. An uncompressed package is read in place and loads faster.)
         if (compressed) RT_LOG("RomFS: %zu of the package's files are compressed (zstd): each is unpacked when the game opens it", compressed);
         RT_LOG("RomFS: %zu entries from %s", entries.size(), path.c_str());
+        base = entries;
         AddMods();
+        Publish();
+    }
+    void Publish() { maps.push_back(std::make_unique<Map>(std::move(entries))); entries.clear(); live.store(maps.back().get(), std::memory_order_release); }
+    // The mods folder read again (the settings window, after a mod was switched; OOT_MODS_WATCH below): a file the
+    // game opens from now on is the mod's or the game's own by the folders as they are now. What the game already
+    // holds in memory stays until it loads it again (the next area, the next time a menu opens).
+    void ReloadMods() {
+        std::lock_guard lock{reload_mutex};
+        entries = base;
+        AddMods();
+        Publish();
     }
 
     // Mods, in the layout emulators use, so RomFS mods made for them work as they are: <data>/mods/<name>/romfs/...
@@ -181,8 +200,9 @@ struct NupRomFs {
     }
 
     const RomEntry* Find(const std::string& path) const {
-        auto it = entries.find(path.empty() ? "/" : path);
-        return it == entries.end() ? nullptr : &it->second;
+        const Map& now = *live.load(std::memory_order_acquire);
+        auto it = now.find(path.empty() ? "/" : path);
+        return it == now.end() ? nullptr : &it->second;
     }
 
     // A compressed file's contents, unpacked. Shared by everything that has the file open; the last ones used stay in
@@ -221,6 +241,9 @@ NupRomFs& Rom() {
     });
     return rom;
 }
+} // namespace
+void ReloadMods() { Rom().ReloadMods(); }
+namespace {
 
 // ---- mounts and handles ------------------------------------------------------------------------
 struct Mount {

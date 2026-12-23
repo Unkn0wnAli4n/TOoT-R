@@ -40,6 +40,7 @@
 
 bool ReadRomFile(const std::string& path, std::vector<unsigned char>& out); // fs.cpp
 
+void ReloadMods(); // (fs.cpp)
 namespace nvn { void VideoMemoryNow(u64* used, u64* budget); const std::vector<std::string>& GpuNames(); }
 namespace nvn::neural { bool Available(); } // (neural_render.cpp)
 namespace nvn::overlay {
@@ -145,7 +146,7 @@ const std::vector<Row>& Rows() {
         {"Display", "FPS Counter", &S::show_fps, {{"Off", 0}, {"On", 1}, {"With Graph", 2}, {"With Details", 3}, {"HUD Compact", 4}, {"HUD Full", 5}, {"HUD Full + Cores", 6}}, "Shows the frame rate and frame time. The HUD levels show the hardware as well, in labelled rows: Compact on one line (GPU and CPU load and temperature, video memory, RAM, battery, frame rate); Full adds clocks, power, the frame-time graph and what a frame costs; Full + Cores adds each CPU core's load. With Graph adds the last frames' times as a plot (a flat line is a smooth game; the faint lines mark 60 and 30 frames a second), their average, the rate of the slowest hundredth and the longest one; With Details adds what a frame costs the GPU and the renderer, the video memory in use and the 3D resolution.", false, false},
         {"Display", "FPS Counter Position", &S::fps_corner, {{"Top Left", 0}, {"Top Right", 1}, {"Bottom Left", 2}, {"Bottom Right", 3}}, "The corner the FPS counter sits in.", false, false},
 
-        {"Resolution and anti-aliasing", "Quality Profile", &S::handheld, {{"Console", 0}, {"Handheld", 1}}, "Handheld is the game's own lower-detail profile, as the console uses undocked. Takes effect after a restart.", true, true},
+        {"Resolution and anti-aliasing", "Quality Profile", &S::handheld, {{"Console", 0}, {"Handheld", 1}}, "Handheld is the game's own lower-detail profile, as the console uses undocked. Changes while you play: the game is told as the console tells it when it leaves its dock.", true, false},
         {"Resolution and anti-aliasing", "Output Resolution", &S::output_height, {{"1080p", 1080}, {"1440p (game's own)", 0}, {"1800p", 1800}, {"4K (2160p)", 2160}},
          "The size of the picture the game draws, before it is fitted to the window. 4K is sharper on a 4K display and costs the GPU about twice as much as 1440p; 1080p costs about half. The 3D scene follows it (Render Resolution is a share of this size). Takes effect after a restart.", true, true},
         {"Resolution and anti-aliasing", "Upscaler", &S::upscaler, {{"Game's own (neural)", 0}, {"NVIDIA DLSS", 1}, {"AMD FSR 3.1", 3}, {"AMD FSR 4", 4}, {"None (plain stretch)", 6}, {"None + FXAA", 7}},
@@ -175,7 +176,7 @@ const std::vector<Row>& Rows() {
         {"Detail", "Texture Detail", &S::texture_detail, {{"Lowest", 5}, {"Original", 0}, {"Low", 1}, {"Medium", 2}, {"High", 3}, {"Ultra", 4}}, "Low loads big textures without their largest level: they take about a quarter of the video memory and look a little softer up close. Lowest leaves out two levels: a sixteenth, for graphics cards with very little memory. Cards with less than 6 GB use Low's on Original and Medium, cards with less than 5 GB Lowest's on Original and Low; High and Ultra keep every level. Applies to newly loaded areas.", true, false},
         {"Detail", "Texture Memory", &S::texture_memory, {{"Original", 0}, {"Low", 1}, {"High Quality", 2}}, "Low compresses more textures (less video memory). Applies to newly loaded areas.", true, false},
         {"Detail", "Occlusion Tests", &S::occlusion, {{"Off", 0}, {"On", 1}},
-         "The game asks the GPU which objects are hidden behind others and leaves those out of the next frames: about an eighth fewer draws in Castle Town. On helps where the graphics card is the limit; where the processor is, it makes no difference. Off treats everything as visible. Takes effect after a restart.", false, true},
+         "The game asks the GPU which objects are hidden behind others and leaves those out of the next frames: about an eighth fewer draws in Castle Town. On helps where the graphics card is the limit; where the processor is, it makes no difference. Off treats everything as visible. Changes while you play.", false, false},
 
         {"Game", "Field of View", &S::fov, Percents({80, 85, 90, 95, 100, 105, 110, 115, 120, 125, 130}), "The gameplay camera's angle. Cutscenes keep their own.", false, false},
         {"Game", "Camera Speed", &S::camera_speed, Percents({50, 75, 100, 125, 150, 200, 250, 300}), "How fast the right stick turns the camera.", false, false},
@@ -198,7 +199,7 @@ const std::vector<Row>& Rows() {
         {"Cheats", "Autosave", &S::autosave, {{"Off", 0}, {"On", 1}}, "Off leaves out the saves the game makes by itself when Link changes maps. Saving from the game's menu still works.", false, false},
         {"Hacks", "Movement Speed", &S::move_speed, Percents({100, 125, 150, 200, 300, 400}), "How fast Link walks, runs and swims while you steer him. Scenes that walk him keep their pace.", false, false},
         {"Hacks", "Game Speed", &S::game_speed, Percents({25, 50, 75, 100, 125, 150, 200, 300}), "How fast the game itself runs: slow motion below 100%, fast forward above. Sound keeps its own speed.", false, false},
-        {"Audio", "Sound Output", &S::audio_device, AudioChoices(), "The playback device the game's sound goes to. Takes effect after a restart.", false, true},
+        {"Audio", "Sound Output", &S::audio_device, AudioChoices(), "The playback device the game's sound goes to. Changes while you play.", false, false},
         {"Audio", "Volume", &S::volume, Percents({0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100}), "The game's master volume.", false, false},
         {"Audio", "Mute in Background", &S::mute_background, {{"Off", 0}, {"On", 1}}, "No sound while another window has the focus.", false, false},
     };
@@ -225,9 +226,7 @@ void Change(int r, int index) { // (the row's choice `index`)
     const int value = row.choices[index].value;
     if (r == 0) {
         if (value == gfx::PresetCustom) return; // (Custom is what changing a single setting gives)
-        const int handheld = s.handheld;
         s = gfx::PresetValues(value);
-        if (s.handheld != handheld) restart_notice = true;
     } else {
         s.*row.member = value;
         if (row.quality) s.preset = gfx::PresetCustom;
@@ -574,14 +573,14 @@ void ToolRows(const char*& help) {
 
 void AchievementsTab(const char*& help);
 // The Mods tab: the folders in <data>/mods (OOT_MODS: another folder), each switched on or off - a folder whose name starts
-// with '_' is left out by the loader (fs.cpp AddMods), so switching renames it. Takes effect at the next start.
+// with '_' is left out by the loader (fs.cpp AddMods), so switching renames it; the files are read again at once (fs.cpp ReloadMods).
 void ModsTab(const char*& help) {
     namespace sfs = std::filesystem;
     const char* env = std::getenv("OOT_MODS");
     const sfs::path root = env && *env ? sfs::path(env) : sfs::path(rt::DataDir()) / "mods";
     std::error_code ec;
     sfs::create_directories(root, ec);
-    ImGui::TextWrapped("Mods made for the game's files (a folder with romfs inside, as emulators use) go in the mods folder. Switch them on or off here; changes apply the next time the game starts.");
+    ImGui::TextWrapped("Mods made for the game's files (a folder with romfs inside, as emulators use) go in the mods folder. Switch them on or off here while you play: the game takes a mod's files the next time it loads them (the next area, a menu opened again). Code patches (exefs) are built into the game and need the launcher to build it again.");
     if (ImGui::Button("Open Mods Folder")) {
         std::string url = "file://" + root.generic_string();
 #ifdef _WIN32
@@ -606,10 +605,12 @@ void ModsTab(const char*& help) {
             const sfs::path to = folder.parent_path() / (on ? shown : "_" + name);
             sfs::rename(folder, to, ec);
             if (ec) RT_LOG("mods: %s could not be renamed (%s)", name.c_str(), ec.message().c_str());
-            else restart_notice = true;
+            else ReloadMods(); // (fs.cpp: the files the game opens from now on)
         }
-        if (ImGui::IsItemHovered() || ImGui::IsItemFocused()) help = "On: the mod's files replace the game's at the next start. Mods whose folder names sort later win where two change the same file.";
+        if (ImGui::IsItemHovered() || ImGui::IsItemFocused()) help = "On: the mod's files replace the game's. It takes effect while you play: whatever the game loads from now on (the next area, a menu opened again) comes from the mods that are on; what it already has in memory stays until it is loaded again. Mods whose folder names sort later win where two change the same file.";
     }
+    if (ImGui::Button("Reload Mods")) ReloadMods();
+    if (ImGui::IsItemHovered() || ImGui::IsItemFocused()) help = "Reads the mods folder again: for a mod you copied in, or files you changed inside one, while the game runs.";
 }
 void Window(bool appeared) {
     const float scale = ImGui::GetStyle().FramePadding.y / 3.0f;

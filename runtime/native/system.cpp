@@ -38,7 +38,9 @@ NATIVE("nntimeStartup") {}
 // ---- nn::oe (operating environment) ----------------------------------------------------------
 NATIVE("_ZN2nn2oe15SetCpuBoostModeENS0_12CpuBoostModeE") {}
 // Docked (console, boost) by default; OOT_HANDHELD=1 reports handheld (normal performance).
-static bool Handheld() { static const bool on = std::getenv("OOT_HANDHELD") != nullptr || gfx::Current().handheld; return on; } // (read at start: the game sizes its targets once)
+// The Quality Profile row can change while the game runs: the game is told as the console tells it when it is taken
+// out of or put into its dock (the two messages TryPopNotificationMessage hands out below), and asks again.
+static bool Handheld() { static const bool env = std::getenv("OOT_HANDHELD") != nullptr; return env || gfx::Current().handheld; }
 // OOT_RENDER_SIZE=<w>x<h> (experiment): the renderer's size pair in main's data (main+0x3f08250: 1920x1080 for both
 // modes as shipped), written before the game reads it.
 static void RenderSizeOverride() {
@@ -77,7 +79,17 @@ NATIVE("_ZN2nn2oe18GetDesiredLanguageEv") {
 }
 NATIVE("_ZN2nn2oe20GetCurrentFocusStateEv") { Ret(c, 1); } // in focus
 NATIVE("_ZN2nn2oe20SetFocusHandlingModeENS0_17FocusHandlingModeE") {}
-NATIVE("_ZN2nn2oe25TryPopNotificationMessageEPj") { Ret(c, 0); }
+NATIVE("_ZN2nn2oe25TryPopNotificationMessageEPj") {
+    // (nn::oe::MessageOperationModeChanged 30, MessagePerformanceModeChanged 31: one of each after the profile changed)
+    static std::mutex m; static int known = -1, queued = 0;
+    std::lock_guard lock{m};
+    const int now = Handheld();
+    if (known < 0) known = now;
+    if (now != known) { known = now; queued = 2; RT_LOG("quality profile: the game is told that the console is now %s", now ? "handheld" : "docked"); }
+    if (!queued || !c->x[0]) { Ret(c, 0); return; }
+    *Ptr<u32>(c, 0) = queued == 2 ? 30 : 31; --queued;
+    Ret(c, 1);
+}
 NATIVE("_ZN2nn2oe22PopNotificationMessageEv") {
     rt::CoreRelease release;
     for (;;) std::this_thread::sleep_for(std::chrono::hours(1)); // no applet messages ever arrive

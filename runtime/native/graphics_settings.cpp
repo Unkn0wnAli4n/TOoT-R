@@ -7,9 +7,12 @@
 #include <cstring>
 #include <filesystem>
 #include <mutex>
+#include <chrono>
+#include <thread>
 
 #include "../rt.h"
 
+void ReloadMods(); // (fs.cpp)
 namespace gfx {
 namespace {
 Settings current;
@@ -173,6 +176,30 @@ void Load() {
     std::lock_guard lock{mutex};
     current = Sanitized(s);
     generation.fetch_add(1);
+    // OOT_TEST_SET="key=value@seconds;key=value@seconds" (development): the rows changed while the game runs, as the
+    // settings window would, that many seconds after the start. Hidden test sessions have no window to click in.
+    if (const char* script = std::getenv("OOT_TEST_SET")) {
+        static std::once_flag once;
+        std::call_once(once, [script] {
+            std::thread([text = std::string(script)] {
+                const auto start = std::chrono::steady_clock::now();
+                size_t at = 0;
+                while (at < text.size()) {
+                    const size_t end = std::min(text.find(';', at), text.size());
+                    const std::string step = text.substr(at, end - at); at = end + 1;
+                    const size_t eq = step.find('='), when = step.find('@');
+                    if (eq == std::string::npos || when == std::string::npos || when < eq) continue;
+                    const std::string key = step.substr(0, eq); const int value = std::atoi(step.c_str() + eq + 1);
+                    std::this_thread::sleep_until(start + std::chrono::milliseconds((long long)(std::atof(step.c_str() + when + 1) * 1000)));
+                    if (key == "mods") { ::ReloadMods(); RT_LOG("mods: read again (OOT_TEST_SET)"); continue; }
+                    Settings s = Current(); bool found = false;
+                    for (const auto& field : fields) if (key == field.name) { s.*field.member = value; found = true; }
+                    if (found) { Set(s); RT_LOG("graphics settings: %s = %d (OOT_TEST_SET)", key.c_str(), value); }
+                    else RT_LOG("graphics settings: OOT_TEST_SET: no row named %s", key.c_str());
+                }
+            }).detach();
+        });
+    }
     RT_LOG("graphics settings: preset %d, %s profile, cap %d, vsync %d, filtering %d, texture detail %d, texture memory %d",
            current.preset, current.handheld ? "handheld" : "console", current.frame_cap, current.vsync, current.filtering, current.texture_detail, current.texture_memory);
 }

@@ -109,7 +109,12 @@ u64 frame_bails=0,frame_fallbacks=0,frame_groups=0,frame_cond_drawn=0,frame_cond
 // submission, a slot read before its report ran, and more not found yet): that object's shading skipped for the frame,
 // its depth pre-pass left as a hole that bloom blew up - Link, vines, trees glowing for single frames.
 // (the settings window's Occlusion Tests, read at start; OOT_OCC_QUERIES=0|1 overrides)
-bool OcclusionQueries(){static const bool on=[]{const char* e=std::getenv("OOT_OCC_QUERIES");return e?std::atoi(e)!=0||!*e:gfx::Current().occlusion!=0;}();return on;}
+// (the Occlusion Tests row can change while the game runs: taken up between two frames, OcclusionFrame, so that a
+// run of queries is never begun under one answer and ended under the other. OOT_OCC_QUERIES fixes it.)
+std::atomic<int> occlusion_now{-1};
+int OcclusionWanted(){static const char* e=std::getenv("OOT_OCC_QUERIES");return e?(std::atoi(e)!=0||!*e):gfx::Current().occlusion!=0;}
+bool OcclusionQueries(){int on=occlusion_now.load(std::memory_order_relaxed);if(on<0){on=OcclusionWanted();occlusion_now.store(on,std::memory_order_relaxed);}return on!=0;}
+void OcclusionFrame(){const int want=OcclusionWanted();if(occlusion_now.exchange(want,std::memory_order_relaxed)!=want)RT_LOG("occlusion tests %s",want?"on":"off");}
 // How the counts reach the game (with occlusion tests on). The game reads its samples reports back on the CPU a frame or two
 // later and leaves out of its draw lists what counted 0. CPU (the default): each report reads "visible" when recorded, as
 // with the tests off - so conditional draws need no predicates on the GPU - and once the submission that ran its queries
@@ -5037,7 +5042,7 @@ void NextFrame() {
             u32 k=0;while(k<max_level&&(rendered_ms+k*skipped_ms)/(k+1)>17.2)++k;skip_level=k;}
         if(frame_number%300==0){static auto last=now;const double secs=std::chrono::duration<double>(now-last).count();last=now;RT_LOG("frame skip: %.1f game frames/s, level %u (rendered frame %.1f ms, skipped frame %.1f ms), %llu draws/dispatches dropped",300/secs,skip_level,rendered_ms,skipped_ms,(unsigned long long)frame_skip_dropped);frame_skip_dropped=0;}
     }
-    ++frame_number;
+    ++frame_number;OcclusionFrame();
     if(frame_number%30==0)PollGpuProfileSwitch();
     frame_skipping=FrameSkipOn()&&skip_level&&frame_number%(skip_level+1)!=0;
     if(frame_number%300==0&&resolve_ticks[1].load()){const u64 ticks=resolve_ticks[0].exchange(0),lists=resolve_ticks[1].exchange(0);

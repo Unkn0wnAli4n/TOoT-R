@@ -577,6 +577,7 @@ static SDL_AudioStream *wout;
 static FILE *dump;
 static uint32_t dump_bytes;
 
+static void output_device_open(void);
 static void output_open(void) {
     const char *d = getenv("HOS_AUDIO_DUMP");
     if (d && (dump = fopen(d, "wb")) != NULL) {
@@ -585,10 +586,16 @@ static void output_open(void) {
     }
     if ((getenv("HOS_AUDIO") && atoi(getenv("HOS_AUDIO")) == 0) || (getenv("OOT_AUDIO") && atoi(getenv("OOT_AUDIO")) == 0)) return;
     if (!SDL_WasInit(SDL_INIT_AUDIO) && !SDL_InitSubSystem(SDL_INIT_AUDIO)) { hos_log("audio: SDL audio: %s", SDL_GetError()); return; }
+    output_device_open();
+}
+/* (tootr) The device alone, so that the Sound Output row moves the sound while the game plays: output_write opens it
+   again when the row's choice is no longer the one that was opened. */
+static int wout_choice = -1;
+static void output_device_open(void) {
     const SDL_AudioSpec spec = {SDL_AUDIO_S16LE, 2, RATE};
     {   /* (the Game tab's Sound Output row: the n-th playback device; the default one when it is gone) */
         SDL_AudioDeviceID device = SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
-        const int chosen = oot_audio_device_choice();
+        const int chosen = wout_choice = oot_audio_device_choice();
         if (chosen > 0) {
             int count = 0;
             SDL_AudioDeviceID *list = SDL_GetAudioPlaybackDevices(&count);
@@ -622,6 +629,10 @@ static void output_frame(const int16_t *pcm) {
         dump_bytes += FRAME * 4;
         static int n;
         if (++n % 200 == 0) { const long at = ftell(dump); dump_finish(); fseek(dump, at, SEEK_SET); }
+    }
+    if (wout && oot_audio_device_choice() != wout_choice) { /* (the Sound Output row changed: the other device from here) */
+        SDL_DestroyAudioStream(wout); wout = NULL;
+        output_device_open();
     }
     if (!wout) return;
     /* (at most ~60 ms queued: the device is behind, this frame is dropped instead of adding latency) */
