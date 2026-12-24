@@ -16,6 +16,7 @@ from your own legally obtained dump of the game.
 - [Quick start](#quick-start)
 - [Requirements](#requirements)
 - [Features](#features)
+- [How it's built](#how-its-built)
 - [Playing](#playing)
 - [Mods](#mods)
 - [Updates](#updates)
@@ -132,6 +133,36 @@ DLSS is not part of this project and is not distributed with it. When you tick t
 installer downloads NVIDIA's DLSS files from NVIDIA's own repository onto your PC, under NVIDIA's
 licence, which you accept there. Without it everything else works the same. On Windows DLSS has not
 been tried on many PCs yet.
+
+## How it's built
+
+TOoT:R is its own project with its own codebase, not a fork of another port. These parts were
+written for it:
+
+- **The recompiler pipeline.** The game's AArch64 code is translated to C++ ahead of time and
+  compiled for your processor, so nothing is interpreted or translated while you play. The build
+  finds the places it needs in the game's code by what that code looks like, which is why other
+  game updates can work without new address lists.
+- **The runtime.** The console's threads, memory, files, saves, input and system calls are
+  reimplemented natively, with a mod loader that can swap mods while the game runs.
+- **The renderer.** The game's graphics calls are turned into Vulkan by a renderer written for this
+  game: draws are prepared on several threads ahead of the one that records them, render passes and
+  barriers are batched, and textures, pipelines and decoded data are cached in memory and on disk.
+- **Settings that apply in play.** Resolution, aspect ratio, quality profile, sound output and mods
+  change without a restart, by telling the game what a console would tell it.
+- **Installers that need nothing installed.** The Linux installer carries its whole build
+  environment and works on read-only systems; both installers build from your own game file and
+  keep the result up to date by themselves.
+- **Fast rebuilds.** Compiled parts of the game are kept by what they were made from, so an update
+  compiles only what changed.
+- **Diagnostics.** A log that says what every part of the game was waiting on when the picture
+  stops, a fault report that names the draw being recorded, a one-click Problem Report, and
+  built-in profilers for the game's threads and the GPU.
+
+It also stands on other people's work, used as components: the shader translator, the DLSS and FSR
+upscaler chain, the ASTC decoder, the audio renderer and the video decoder, and what the community
+has learned about where this game can be hooked for widescreen and high frame rates. They are
+listed with their licences in `PROVENANCE.md` and under `third_party/`.
 
 ## Playing
 
