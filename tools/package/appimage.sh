@@ -2,8 +2,8 @@
 # Builds the Linux installer: dist/TOoT-R-Installer-x86_64.AppImage (installer/gui.py with a bundled
 # Python and Tk, this source tree, and the build environment of tools/package/toolchain.sh, so that the
 # installation needs nothing from the system: a Steam Deck's is read-only; nothing from the game).
-# Needs curl, network access and docker (for the build environment; NO_TOOLCHAIN=1 leaves it out: the
-# installer then uses the system's packages).
+# Needs curl and network access, and docker the first time (to make the build environment; NO_TOOLCHAIN=1 leaves
+# it out: the installer then uses the system's packages).
 set -euo pipefail
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 work="$root/.dev/package"; app="$work/AppDir"; dist="$root/dist"
@@ -26,8 +26,11 @@ cp "$tree/usr/bin/$py" "$app/usr/bin/python3"
 cp -a "$tree/usr/lib/$py" "$app/usr/lib/$py"
 rm -rf "$app/usr/lib/$py/"{test,idlelib,ensurepip,turtledemo,lib2to3,pydoc_data,site-packages,config-*}
 cp -a "$tree"/usr/lib/tcl8.6 "$tree"/usr/lib/tk8.6 "$app/usr/lib/"
-docker run --rm tootr-toolchain sh -c "ldd /usr/bin/$py /usr/lib/$py/lib-dynload/*.so /usr/lib/libtk8.6.so 2>/dev/null | awk '/=> \\//{print \$3}' | sort -u" |
-    while read -r lib; do cp -L "$tree$lib" "$app/usr/lib/" 2>/dev/null || true; done
+# (asked of the environment's own loader, on its unpacked tree: no container is started for it)
+for f in "$tree/usr/bin/$py" "$tree/usr/lib/$py"/lib-dynload/*.so "$tree/usr/lib/libtk8.6.so"; do
+    "$tree/usr/lib/ld-linux-x86-64.so.2" --library-path "$tree/usr/lib" --list "$f" 2>/dev/null || true
+done | awk '/=> \//{print $3}' | sort -u |
+    while read -r lib; do cp -L "$lib" "$app/usr/lib/" 2>/dev/null || true; done
 cp -L "$tree/usr/lib/ld-linux-x86-64.so.2" "$app/usr/lib/"
 cat > "$app/usr/bin/tootr-python" <<'PY'
 #!/bin/sh
