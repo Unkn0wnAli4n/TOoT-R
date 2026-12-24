@@ -9,7 +9,7 @@
 #include "texture.h"
 #include "hdr_spv.h"
 #include "hdr_pq_spv.h"
-#include "longshot_upscale.h"
+#include "upscale_bridge.h"
 
 namespace nvn { int DynamicFrames(); } // (present.cpp: Frame Generation at Dynamic with a frame cap)
 namespace nvn::output {

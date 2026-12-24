@@ -572,7 +572,7 @@ static void render_frame(int16_t *pcm) {   /* 240 stereo frames */
     }
 }
 
-/* ---- output: an SDL audio stream (tootr; Hookshot used waveOut); a WAV file with HOS_AUDIO_DUMP ---------- */
+/* ---- output: an SDL audio stream; a WAV file with HOS_AUDIO_DUMP ---------- */
 static SDL_AudioStream *wout;
 static FILE *dump;
 static uint32_t dump_bytes;

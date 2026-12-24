@@ -34,7 +34,7 @@
 #include "shader_compiler.h"
 #include "batch.h"
 #include "upscale.h"
-#include "longshot_upscale.h"
+#include "upscale_bridge.h"
 #include "vk_temporal.h" // (third_party/longshot-upscale)
 #include "vk_fsr3.h"
 #include "vk_fsr3_inputs.h"
@@ -450,7 +450,7 @@ inline bool StorageTableEntry(u32 offset, u32& hw, u32& within) {
 u32 frame_render_width=0; // widest compute render size this frame (dynamic resolution)
 u32 dispatch_grid[3]{1, 1, 1}; // workgroup counts of the current dispatch (compute bank 0 +0x4..+0xc)
 thread_local bool synthesizing = false; // SynthesizeDriverBank probes whole banks
-#ifdef OOT_SHADER_LONGSHOT
+#ifdef OOT_SHADER_LS
 // The pointer table the shader-ls translator reads at driver bank 0 + 0x880 (translate_program.cpp AddGlobalTables): three
 // {address, size} entries naming the memory a task, mesh or compute program reaches through pointers it loads from its
 // small storage buffers (bones, instances, the culling passes' lists), which no binding names. Here: the words of the
@@ -570,7 +570,7 @@ const PointerRegion* PointerTable(const StageState& stage) {
 #endif
 u32 Cbuf(void* context, u32 bank, u32 offset) {
     auto& stage = *static_cast<StageState*>(context);
-#ifdef OOT_SHADER_LONGSHOT
+#ifdef OOT_SHADER_LS
     if (bank == 0 && offset >= PointerTableOffset && offset < PointerTableOffset + 16 * PointerTableEntries) {
         const PointerRegion& e = PointerTable(stage)[(offset - PointerTableOffset) / 16];
         switch (offset & 0xf) { case 0: return (u32)e.address; case 4: return (u32)(e.address >> 32); case 8: return (u32)e.size; default: return 0; }
@@ -659,7 +659,7 @@ constexpr u32 DriverBankSize = 0x1000;
 u32 DriverBankUsed(const StageState& stage, u32 bank) {
     if (bank == RootBank) return 0x100;
     if (bank == 1) return stage.shader ? std::max<u32>(16, (u32)(stage.shader->constants.size() + 15) & ~15u) : 16;
-#ifdef OOT_SHADER_LONGSHOT
+#ifdef OOT_SHADER_LS
     if (bank == 0) return PointerTableOffset + 16 * PointerTableEntries; // (the pointer table after the storage tables)
 #endif
     if (bank == 0 && &stage == &(*tls_state).stages[5]) return 0x400;
@@ -669,7 +669,7 @@ u32 DriverBankUsed(const StageState& stage, u32 bank) {
 }
 void SynthesizeDriverBank(StageState& stage, u32 bank, u8* out, const PointerRegion* pointers = nullptr) {
     std::memset(out, 0, DriverBankUsed(stage, bank));
-#ifdef OOT_SHADER_LONGSHOT
+#ifdef OOT_SHADER_LS
     if (bank == 0) { // (the stage's pointer table: its programs read these words from the bank itself)
         const PointerRegion* e = pointers ? pointers : PointerTable(stage);
         for (u32 i = 0; i < PointerTableEntries; ++i) { const u32 words[4] = {(u32)e[i].address, (u32)(e[i].address >> 32), (u32)e[i].size, 0};
@@ -776,7 +776,7 @@ VkDescriptorBufferInfo DriverBankDescriptor(StageState& stage, u32 bank) {
         for (u32 hw = 0; hw < 7; ++hw) { const auto& owner = (*tls_state).stages[HardwareToPublic[hw]];
             for (u32 i = 0; i < 16; ++i) if (owner.storage[i].address) { sum.word(hw * 16 + i); sum.word(owner.storage[i].address); sum.word((u32)owner.storage[i].size); } }
         sum.word((u64)draw_base_vertex | (u64)draw_base_instance << 32);
-#ifdef OOT_SHADER_LONGSHOT
+#ifdef OOT_SHADER_LS
         { const PointerRegion* e = pointers = PointerTable(stage); if (resolve_bail) return {ring.buffer, 0, used};
           for (u32 i = 0; i < PointerTableEntries; ++i) if (e[i].address) { sum.word(0x1000 + i); sum.word(e[i].address); sum.word((u32)e[i].size); } }
 #endif
@@ -974,7 +974,7 @@ std::array<u32,3> MeshRegisters(const ShaderCode& code){
     // (NVN's topology 3 (triangles) is the register's 4; points and lines go as they are.
     // Lines were a Fatal here: the shader compiler emits them, or the program is skipped as untranslatable.)
     if(code.stage==7&&topology!=3){static std::set<u64> told;if(told.insert(code.address).second)RT_LOG("mesh shader %#llx outputs topology %u (not triangles)",(unsigned long long)code.address,topology);}
-#ifdef OOT_SHADER_LONGSHOT
+#ifdef OOT_SHADER_LS
     const u32 topology_register=topology==3?4u:topology==1?0u:(topology&0xfu); // (the control section's 1 is points)
 #else
     const u32 topology_register=topology==3?4u:(topology&0xfu);
@@ -1080,14 +1080,14 @@ std::string ShaderCacheDirectory(){
 u64 ShaderCacheKey(const ShaderCode& code,const nvshader::Request& r){
     u64 h=0xcbf29ce484222325ull;const auto mix=[&](const void* p,size_t n){const u8* b=static_cast<const u8*>(p);for(size_t i=0;i<n;++i)h=(h^b[i])*0x100000001b3ull;};
     mix(&ShaderCacheVersion,4);
-#ifdef OOT_SHADER_LONGSHOT
+#ifdef OOT_SHADER_LS
     mix("longshot-3",10); // (translations of the other translator are not this one's)
 #endif
     {const char* inv=std::getenv("OOT_POSITION_INVARIANT");if(inv&&!std::atoi(inv))mix("noinv",5);}{if(std::getenv("OOT_NO_CONTRACTION"))mix("nocontract",10);}{if(std::getenv("OOT_FMA_SPLIT"))mix("fmasplit",8);}{if(std::getenv("OOT_SHUFFLE_BROADCAST"))mix("shflbm",6);}{if(const char* r=std::getenv("OOT_MESH_ROUND"))mix(r,std::strlen(r));}{const char* fog=std::getenv("OOT_FOG_SCALE");const char* nan=std::getenv("OOT_NAN_GUARD");const char* lz=std::getenv("OOT_LOCAL_ZERO");const char* crs=std::getenv("OOT_LOCAL_CRS");const char* mz=std::getenv("OOT_MESH_NO_ZERO");const char* nc=std::getenv("OOT_MESH_NOCULL");const std::string k=std::string(code.stage==7?"u":"")+(fog?fog:"")+"/"+(nan?nan:"")+"/"+(lz?lz:"")+"/"+(crs?crs:"")+"/"+(mz?mz:"")+"/"+(nc?nc:"");mix(k.data(),k.size());}mix(code.code.data(),code.code.size());mix(code.control.data(),code.control.size());
     mix(&r.stage,4);mix(&r.binding_base,4);mix(r.input_types.data(),r.input_types.size());mix(r.color_types.data(),r.color_types.size());
     mix(&r.have_previous_stores,1);mix(r.previous_stores.data(),sizeof(u64)*r.previous_stores.size());mix(&r.topology,4);mix(&r.convert_depth,1);
     mix(&r.point_size,4);mix(r.mesh_registers.data(),4*r.mesh_registers.size());mix(&r.storage_alignment,8);mix(&r.buffer_float32_atomic_add,1);
-#ifdef OOT_SHADER_LONGSHOT
+#ifdef OOT_SHADER_LS
     {const u8 other=r.vendor_id!=0x10DE;mix(&other,1);} // (translated differently for cards that are not NVIDIA's)
     if(r.vendor_id!=0x10DE){mix("lanes1",6);mix(&r.unpinned_lanes,4);} // (gather offsets, and stages translated for wider subgroups)
 #endif
@@ -1468,7 +1468,7 @@ void BuildPipelineLayout(Pipeline& pipeline,const std::vector<StageResources>& s
     auto& vk=Vk();
     for(const auto& [stage,resources]:stages)for(const auto& r:*resources){
         const bool buffer=r.kind==nvshader::ResourceKind::UniformBuffer||r.kind==nvshader::ResourceKind::StorageBuffer;
-#ifdef OOT_SHADER_LONGSHOT
+#ifdef OOT_SHADER_LS
         const bool table=r.kind==nvshader::ResourceKind::StorageBuffer&&r.count>1; // (a storage buffer table: an array of buffers)
         // (the translator's views of one buffer with different element types share its binding: listed once)
         bool listed=false;for(auto& b:pipeline.bindings)if(b.binding==r.binding){b.stageFlags|=stage;listed=true;}
@@ -1800,7 +1800,7 @@ Pipeline& GetPipeline(bool mesh) {
     const std::initializer_list<u32> order=mesh?std::initializer_list<u32>{6u,7u,1u}:std::initializer_list<u32>{0u,3u,4u,2u,1u};
     for(u32 i:order) if((*tls_state).stages[i].shader) {
         auto& v=CompileShader(*(*tls_state).stages[i].shader,binding,previous);previous=&v;active.push_back(&v);
-#ifdef OOT_SHADER_LONGSHOT
+#ifdef OOT_SHADER_LS
         for(auto& r:v.compiled.resources)binding=std::max(binding,r.binding+1); // (every resource one binding: arrays and storage tables too)
 #else
         for(auto& r:v.compiled.resources)binding=std::max(binding,r.binding+(r.kind==nvshader::ResourceKind::UniformBuffer||r.kind==nvshader::ResourceKind::StorageBuffer?r.count:1));
@@ -1927,7 +1927,7 @@ u32 ResourceHandle(const nvshader::Resource& r,ShaderVariant& shader,u32 element
                 const u64 address=ShaderStorageAddress(*c.shader,index);
                 const u64 alignment=Vk().properties.limits.minStorageBufferOffsetAlignment;
                 return ReadWord((address&~(alignment-1))+offset);
-#ifdef OOT_SHADER_LONGSHOT
+#ifdef OOT_SHADER_LS
             },element); // (a handle table's element is computed by the program itself: HandleOp::Index)
 #else
             })+element;
@@ -2098,7 +2098,7 @@ bool HandleMemoryPending(const Pipeline& pipeline){
                         const u64 address=(ShaderStorageAddress(*q.shader,index)&~(alignment-1))+offset;
                         q.words->push_back({address,4});
                         return ReadWord(address);}
-#ifdef OOT_SHADER_LONGSHOT
+#ifdef OOT_SHADER_LS
                     ,element
 #endif
                     );
@@ -2289,7 +2289,7 @@ bool WriteDescriptors(Pipeline& pipeline){
                         const u64 delta=range.offset&(alignment-1);
                         const u64 extent=std::min<u64>(size?size:r.written?(1ull<<20):(1ull<<30),range.available);
                         u64 touched=size?extent:std::min<u64>(extent,64);
-#ifdef OOT_SHADER_LONGSHOT
+#ifdef OOT_SHADER_LS
                         if(r.bank==0&&r.offset==PointerTableOffset)touched=0; // (the pointer table's regions are guesses: the GPU's alone)
 #endif
                         if(r.written&&!touched){descriptor_writes=true;descriptor_buffer_writes.push_back({address,address+extent});}
@@ -2335,7 +2335,7 @@ bool WriteDescriptors(Pipeline& pipeline){
                 if(r.kind==nvshader::ResourceKind::StorageBuffer&&r.indirect_offset==~0u&&r.bank==0){
                     static const bool whole=std::getenv("OOT_WHOLE_STORAGE_WRITES")!=nullptr;
                     const u64 nvn_size=Cbuf(&stage,r.bank,r.offset+8);if(nvn_size&&!whole)extent=std::min(extent,nvn_size);}
-#ifdef OOT_SHADER_LONGSHOT
+#ifdef OOT_SHADER_LS
                 // The shader-ls translator binds every candidate pointer of an access it cannot resolve: 8-byte arguments in
                 // the program's own constant buffers. Written ones were each 64 MiB of pending GPU writes, which the game's
                 // threads then waited for and copied back (8 extra submissions a frame). The word after such a pointer is
@@ -3457,7 +3457,7 @@ bool PrewarmPipeline(const plist::Record& rec){
 }
 // indirect: guest address of {x, y, z} workgroup counts written by GPU work in the open batch;
 // they are read on the GPU (vkCmdDispatchIndirect, and copied into the driver bank's +0x4..+0xc).
-// ---- the vendored temporal upscalers (third_party/longshot-upscale; longshot_upscale.cpp) -----------------------------
+// ---- the vendored temporal upscalers (third_party/longshot-upscale; upscale_bridge.cpp) -----------------------------
 // The chain replaces the gameplay upscale network with NVIDIA DLSS or AMD FSR 3.1. It asks three things of the
 // renderer: each draw into a scene-sized target with its vertex stage's uniform buffer 3 (the camera) and its depth
 // target (LsNoteDraw); the network's dispatch, with its input and output (LsUpscale, from NetworkStandIn); and a call

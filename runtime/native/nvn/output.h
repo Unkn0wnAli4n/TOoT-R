@@ -19,7 +19,7 @@ void ToSwapchain(VkCommandBuffer cmd, VkImageLayout layout, VkImage swapchain_im
 int Signature();
 
 // ---- frames made between the game's (the Frame Generation rows) ----
-// The frames are made by the vendored engines (third_party/longshot-upscale through longshot_upscale.cpp): NVIDIA DLSS
+// The frames are made by the vendored engines (third_party/longshot-upscale through upscale_bridge.cpp): NVIDIA DLSS
 // Frame Generation where it runs, AMD FSR 3.1's frame interpolation otherwise, both from the scene's depth and motion as the temporal chain makes them. Here are the pictures they work on: the game's finished frame is composed
 // into Compose(), kept as an RGBA8 picture in a ring (Stored), frames between it and the one before are made (Generate),
 // and present.cpp's presenting thread shows them in turn, the game's own last. All of fg's images stay in GENERAL.

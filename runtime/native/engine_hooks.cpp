@@ -504,7 +504,7 @@ void Size(Cpu* c) {
 } // namespace hud
 
 // ---- the temporal upscalers' camera jitter (sites 62-64) --------------------------------------------------------------
-// A temporal upscaler (the vendored chain's DLSS or FSR: nvn/longshot_upscale.cpp) resolves detail finer than a pixel
+// A temporal upscaler (the vendored chain's DLSS or FSR: nvn/upscale_bridge.cpp) resolves detail finer than a pixel
 // from frames whose camera moved by a different fraction of a pixel each. The game fills each view's uniform buffers in
 // one function; these sites are where it loads the view's projection rows (the view in x28, its rows at +0x1a8), and
 // the frame's offset goes on the third column of rows 0 and 1 in the registers: the GPU's copy of the projection

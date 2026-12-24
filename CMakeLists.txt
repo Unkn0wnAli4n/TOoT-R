@@ -78,22 +78,22 @@ list(REMOVE_ITEM RUNTIME_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/runtime/native/nvn
 list(REMOVE_ITEM RUNTIME_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/runtime/native/nvn/shader_compiler_ls.cpp")
 # Longshot's temporal upscalers (NVIDIA DLSS, AMD FSR 3.1 and its frame interpolation), vendored unchanged under
 # third_party/longshot-upscale (GPL-3.0-or-later, see its PROVENANCE.md); compat/ stands in for the headers of
-# Longshot's renderer, and runtime/native/nvn/longshot_upscale.cpp defines what they declare.
+# Longshot's renderer, and runtime/native/nvn/upscale_bridge.cpp defines what they declare.
 # NVIDIA's DLSS SDK is not part of this project (NVIDIA's licence): -DOOT_NGX_SDK=<folder with include/ and lib/>
 # builds DLSS in (tools/ngx_sdk.py fetches it); without it DLSS is left out.
 set(LS_UPSCALE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/longshot-upscale")
 set(OOT_NGX_SDK "" CACHE PATH "NVIDIA's DLSS SDK (include/, lib/): builds NVIDIA DLSS in")
-add_library(longshot_upscale STATIC ${LS_UPSCALE_DIR}/vk_temporal.cpp ${LS_UPSCALE_DIR}/vk_dlss.cpp ${LS_UPSCALE_DIR}/vk_fsr3.cpp
+add_library(temporal_upscale STATIC ${LS_UPSCALE_DIR}/vk_temporal.cpp ${LS_UPSCALE_DIR}/vk_dlss.cpp ${LS_UPSCALE_DIR}/vk_fsr3.cpp
             ${LS_UPSCALE_DIR}/vk_fsr3_inputs.cpp ${LS_UPSCALE_DIR}/vk_fsr3fi.cpp ${LS_UPSCALE_DIR}/vk_fsr4.cpp)
 # (AMD FSR 4: only AMD's MIT API headers are here, third_party/fidelityfx; AMD's library is loaded from the user's PC when it is there)
-target_include_directories(longshot_upscale PUBLIC ${LS_UPSCALE_DIR}/compat ${LS_UPSCALE_DIR})
-target_include_directories(longshot_upscale PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fidelityfx)
-target_compile_definitions(longshot_upscale PRIVATE LONGSHOT_FSR=1)
-target_compile_options(longshot_upscale PRIVATE -O2 ${OOT_G} -w -fdeclspec)
-target_link_libraries(longshot_upscale PUBLIC Vulkan::Vulkan)
+target_include_directories(temporal_upscale PUBLIC ${LS_UPSCALE_DIR}/compat ${LS_UPSCALE_DIR})
+target_include_directories(temporal_upscale PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fidelityfx)
+target_compile_definitions(temporal_upscale PRIVATE LONGSHOT_FSR=1)
+target_compile_options(temporal_upscale PRIVATE -O2 ${OOT_G} -w -fdeclspec)
+target_link_libraries(temporal_upscale PUBLIC Vulkan::Vulkan)
 if(OOT_NGX_SDK AND EXISTS "${OOT_NGX_SDK}/include/nvsdk_ngx_vk.h")
-    target_compile_definitions(longshot_upscale PUBLIC LONGSHOT_NGX=1)
-    target_include_directories(longshot_upscale PRIVATE "${OOT_NGX_SDK}/include")
+    target_compile_definitions(temporal_upscale PUBLIC LONGSHOT_NGX=1)
+    target_include_directories(temporal_upscale PRIVATE "${OOT_NGX_SDK}/include")
     if(WIN32)
         # (NVIDIA's library is made with Microsoft's compiler: it names three of Microsoft's runtime libraries, which
         # this toolchain does not have, and calls a few of their functions. Empty libraries of those names satisfy the
@@ -109,10 +109,10 @@ if(OOT_NGX_SDK AND EXISTS "${OOT_NGX_SDK}/include/nvsdk_ngx_vk.h")
                 file(WRITE "${NGX_STUBS}/lib${stub}.a" "!<arch>\n")
             endif()
         endforeach()
-        target_link_directories(longshot_upscale PUBLIC "${NGX_STUBS}")
-        target_link_libraries(longshot_upscale PUBLIC "${OOT_NGX_SDK}/lib/nvsdk_ngx_s.lib")
+        target_link_directories(temporal_upscale PUBLIC "${NGX_STUBS}")
+        target_link_libraries(temporal_upscale PUBLIC "${OOT_NGX_SDK}/lib/nvsdk_ngx_s.lib")
     else()
-        target_link_libraries(longshot_upscale PUBLIC "${OOT_NGX_SDK}/lib/libnvsdk_ngx.a" dl)
+        target_link_libraries(temporal_upscale PUBLIC "${OOT_NGX_SDK}/lib/libnvsdk_ngx.a" dl)
     endif()
     message(STATUS "NVIDIA DLSS: built in (SDK at ${OOT_NGX_SDK})")
 else()
@@ -128,9 +128,9 @@ if(OOT_DLSS_NR_SDK AND EXISTS "${OOT_DLSS_NR_SDK}/include")
     target_include_directories(tootr PRIVATE "${OOT_DLSS_NR_SDK}/include")
     message(STATUS "NVIDIA DLSS 5 neural rendering: stage built in (SDK at ${OOT_DLSS_NR_SDK})")
 endif()
-target_link_libraries(tootr PRIVATE longshot_upscale)
+target_link_libraries(tootr PRIVATE temporal_upscale)
 if(OOT_TRANSLATOR STREQUAL "longshot")
-    target_compile_definitions(tootr PRIVATE OOT_SHADER_LONGSHOT=1)
+    target_compile_definitions(tootr PRIVATE OOT_SHADER_LS=1)
 endif()
 # (a game_code archive built with OOT_PGO=generate: the profile runtime, and main.cpp writes the counts)
 option(OOT_PGO_GENERATE "The game code is a PGO training build" OFF)

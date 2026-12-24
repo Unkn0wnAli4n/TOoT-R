@@ -1,7 +1,7 @@
 #include <algorithm>
-// The renderer's side of the vendored upscalers (third_party/longshot-upscale: Longshot's temporal chain, NVIDIA DLSS,
+// The renderer's side of the vendored upscalers (third_party/longshot-upscale: the temporal chain, NVIDIA DLSS,
 // AMD FSR 3.1 and its frame interpolation; GPL-3.0-or-later, see its PROVENANCE.md). Those files are built unchanged;
-// what they take from Longshot's own renderer is declared in third_party/longshot-upscale/compat/vk_internal.h and
+// what they take from their own renderer is declared in third_party/longshot-upscale/compat/vk_internal.h and
 // defined here on top of this renderer (nvn::). The hooks that call into the chain are in render.cpp (LsUpscale...).
 #include <atomic>
 #include <cstdarg>
@@ -15,7 +15,7 @@
 #include "../../platform.h"
 #include "../graphics_settings.h"
 #include "batch.h"
-#include "longshot_upscale.h"
+#include "upscale_bridge.h"
 #include "memory.h"
 #include "texture.h"
 #include "vk.h"
@@ -91,7 +91,7 @@ VmaAllocation Allocate(const VkMemoryRequirements& req, VkMemoryPropertyFlags wa
 }
 void Free(VmaAllocation a) { if (!a) return; if (a->memory) vkFreeMemory(dev.device, a->memory, nullptr); delete a; }
 bool MakeBuffer(uint64_t size, VkBufferUsageFlags usage, bool host, bool cached, VkBuffer& buffer, VmaAllocation& allocation, void** mapped) {
-    usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT; // (as Longshot's allocator makes every buffer: its users ask any of them for its address)
+    usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT; // (every buffer: the upscalers ask any of them for its address)
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO}; bi.size = size; bi.usage = usage;
     if (vkCreateBuffer(dev.device, &bi, nullptr, &buffer) != VK_SUCCESS) { buffer = VK_NULL_HANDLE; return false; }
     VkMemoryRequirements req; vkGetBufferMemoryRequirements(dev.device, buffer, &req);
@@ -148,7 +148,7 @@ VkResult extern_guarded_compute(VkPipelineCache cache, const VkComputePipelineCr
 VkResult extern_guarded_shader_module(const VkShaderModuleCreateInfo* ci, VkShaderModule* m) { return vkCreateShaderModule(dev.device, ci, nullptr, m); }
 VkResult shared_compute_pipeline(const VkComputePipelineCreateInfo* ci, VkPipeline* out) { return vkCreateComputePipelines(dev.device, VK_NULL_HANDLE, 1, ci, nullptr, out); }
 bool scene_tonemap_on() { return false; }
-std::atomic<bool> present_native_pq{false}; // (Longshot's native HDR10 present: not in this renderer)
+std::atomic<bool> present_native_pq{false}; // (native HDR10 present: not in this renderer)
 void device_wait_idle_locked() {
     auto& vk = nvn::Vk();
     std::lock_guard queue{vk.queue_mutex}; std::lock_guard copy{vk.copy_mutex};
@@ -170,8 +170,8 @@ std::filesystem::path game_dir_path() { return std::filesystem::path(rt::DataDir
 
 // (AMD's FSR 4 library is looked for in RX_VK_FSR_DIR, the executable's folder and this file's folder: the data folder)
 unsigned game_module_path(char* out, unsigned cap) { const std::string p = rt::DataDir() + "/tootr"; if (p.size() + 1 > cap) return 0; std::memcpy(out, p.c_str(), p.size() + 1); return (unsigned)p.size(); }
-void pipeline_cache_save_play() {} // (Longshot saves its pipeline cache after FSR 4's tuned passes are built: the driver's own cache keeps them here)
-// (Intel XeSS: not brought - Windows only in Longshot)
+void pipeline_cache_save_play() {} // (the vendored code saves a pipeline cache after FSR 4's tuned passes are built: the driver's own cache keeps them here)
+// (Intel XeSS: not built)
 XessWhy xess_why() { return XESS_NOT_BUILT; }
 const TemporalEngine* xess_engine() { return nullptr; }
 } // namespace mkwvk
@@ -216,12 +216,12 @@ void TextureGone(const nvn::Texture* t) {
 }
 void SyncOptions() {
     const gfx::Settings& g = gfx::Current();
-    // (Longshot's Upscaler row: 0 game, 1 DLSS, 2 DLAA, 3 FSR 3.1, 4 FSR 4, 5 FSR 4 Native AA. Here DLAA and the native AA are
+    // (the vendored Upscaler values: 0 game, 1 DLSS, 2 DLAA, 3 FSR 3.1, 4 FSR 4, 5 FSR 4 Native AA. Here DLAA and the native AA are
     // DLSS and FSR 4 at Upscaler Quality's Native)
     const bool native = gfx::EffectiveRenderScale() >= 100; // (the Render Resolution row at 100%)
     mkwvk::opts.dlss = g.upscaler == 1 ? (native ? 2 : 1) : g.upscaler == 3 ? 3 : g.upscaler == 4 ? (native ? 5 : 4) : 0;
     mkwvk::opts.dlss_model = g.dlss_model;
-    // (Longshot's rows: Frame generation 0 off, 2.. a multiplier; Frame generation by 0 DLSS FG, 1 built-in, 2 FSR 3.1 FG)
+    // (the vendored values: Frame generation 0 off, 2.. a multiplier; Frame generation by 0 DLSS FG, 1 built-in, 2 FSR 3.1 FG)
     static const char* forced = std::getenv("OOT_FRAME_GEN");
     const int fg = forced ? std::atoi(forced) : g.frame_gen;
     mkwvk::opts.framegen = fg <= 1 ? 0 : fg >= 7 ? 2 : fg; // (Dynamic: the count is this renderer's, a multiplier for the engines)
@@ -276,7 +276,7 @@ int MakeFramesNow(VkCommandBuffer cmd, VkImage color, VkImageView view, uint32_t
 } // namespace
 } // namespace nvn::ls
 
-// Extension entry points the vendored files call by name (Longshot's own loader provides them there; the system's
+// Extension entry points the vendored files call by name (their own loader provides them there; the system's
 // Vulkan loader exports core functions only).
 extern "C" VKAPI_ATTR void VKAPI_CALL vkCmdPushDescriptorSetKHR(VkCommandBuffer cmd, VkPipelineBindPoint point, VkPipelineLayout layout, uint32_t set, uint32_t count, const VkWriteDescriptorSet* writes) {
     nvn::Vk().push_descriptor_set(cmd, point, layout, set, count, writes);

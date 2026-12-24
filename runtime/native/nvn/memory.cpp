@@ -961,7 +961,7 @@ Pool::~Pool() {
 // Guest-address translation table for shaders' untracked global memory accesses (see the shader
 // compiler's global_address_table): u64 count, then {start, end, device address} per imported pool.
 bool GlobalAddressTableCurrent() { std::shared_lock lock{pools_mutex}; return !table_dirty; }
-#ifdef OOT_SHADER_LONGSHOT
+#ifdef OOT_SHADER_LS
 // With the shader-ls translator the table is a page table instead: one u64 per 4 KiB guest page, the page's device
 // address or 0, for the two windows of guest GPU addresses its programs look up (spirv_emit_context.cpp
 // kGuestPagesBase...). Its address is pushed to the programs (GuestPageTableAddress), not written into them.
@@ -970,7 +970,7 @@ constexpr u64 PageTableEntries = (PagesBytesA + PagesBytesB) >> 12;
 std::atomic<u64> page_table_address{0};
 #endif
 u64 GuestPageTableAddress() {
-#ifdef OOT_SHADER_LONGSHOT
+#ifdef OOT_SHADER_LS
     return page_table_address.load(std::memory_order_relaxed);
 #else
     return 0;
@@ -978,7 +978,7 @@ u64 GuestPageTableAddress() {
 }
 u64 GlobalAddressTable(bool update) {
     std::lock_guard batch_lock{BatchMutex()};
-#ifdef OOT_SHADER_LONGSHOT
+#ifdef OOT_SHADER_LS
     constexpr u64 Capacity = (PageTableEntries * 8) / 24 + 1; // (the buffer's size below: 8 + Capacity * 24 bytes)
     struct Filled { u64 index, count, device; bool operator==(const Filled&) const = default; };
     static std::vector<Filled> filled; // what the table holds, sorted by index
@@ -1044,7 +1044,7 @@ u64 GlobalAddressTable(bool update) {
         VkBufferDeviceAddressInfo info{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
         info.buffer = buffer;
         device = vkGetBufferDeviceAddress(vk.device, &info);
-#ifdef OOT_SHADER_LONGSHOT
+#ifdef OOT_SHADER_LS
         std::memset(mapped, 0, PageTableEntries * 8);
         page_table_address.store(device, std::memory_order_relaxed);
 #else
@@ -1057,7 +1057,7 @@ u64 GlobalAddressTable(bool update) {
         // Previously recorded shaders still reference this table until their
         // batch completes. Do not replace their mappings while they are pending.
         static const bool always = std::getenv("OOT_TABLE_FLUSH_ALWAYS") != nullptr;
-#ifdef OOT_SHADER_LONGSHOT
+#ifdef OOT_SHADER_LS
         const bool flush = always || table_changed;
 #else
         const bool flush = true; // (rewritten whole there)
@@ -1072,7 +1072,7 @@ u64 GlobalAddressTable(bool update) {
             info.buffer = GpuBuffer(physical);
             return vkGetBufferDeviceAddress(vk.device, &info) + (physical.device_buffer ? 0 : physical.buffer_offset) + (physical.address - physical.import_base);
         };
-#ifdef OOT_SHADER_LONGSHOT
+#ifdef OOT_SHADER_LS
         // The table is changed in place and only where it differs: work already submitted is still reading it (the
         // flush above submits, it does not wait). It was cleared and written again whole, megabytes of entries at
         // every pool change, and what the GPU ran meanwhile read zeros through it: for that frame the culling, the fog
@@ -1113,7 +1113,7 @@ u64 GlobalAddressTable(bool update) {
             }
             if (pool->buffer) add(pool->address, pool->size, device_of(*pool));
         }
-#ifdef OOT_SHADER_LONGSHOT
+#ifdef OOT_SHADER_LS
         std::sort(now.begin(), now.end(), [](const Filled& a, const Filled& b) { return a.index < b.index; });
         {   // entries no range holds any more are cleared, ranges that are new or moved are written
             u64 cleared = 0, written = 0; size_t k = 0;

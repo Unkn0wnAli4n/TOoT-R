@@ -1,11 +1,11 @@
-// The vendored upscalers' renderer side (longshot_upscale.cpp).
+// The vendored upscalers' renderer side (upscale_bridge.cpp).
 #pragma once
 #include <cstdint>
 #include <vulkan/vulkan.h>
 namespace mkwvk { struct Texture; }
 namespace nvn { struct Texture; }
 namespace nvn::ls {
-void Start();                               // once the device exists: Longshot's `dev` filled in
+void Start();                               // once the device exists: the upscalers' `dev` filled in
 mkwvk::Texture* Texture(nvn::Texture& t);   // the chain's view of one of this renderer's textures (as it is now)
 void TextureGone(const nvn::Texture* t);    // (texture.cpp, when one is destroyed)
 void SceneDepth(const nvn::Texture* depth); // the depth texture the chain now holds (the last scene draw's)
@@ -17,5 +17,5 @@ int MakeFrames(VkCommandBuffer cmd, VkImage color, VkImageView view, uint32_t w,
 // there (Frame Generation at Dynamic); NVIDIA's spaces its frames evenly, so it sits these out. Cleared by MakeFrames.
 void NextFramesAt(const float* times, int count);
 bool FramesHeld(); // frame generation is on and has made nothing for some frames: a menu or a movie
-const char* FrameMaker(); // who made the last frames: "DLSS FG", "FSR 3.1 FG" or ""                         // the settings window's rows into Longshot's `opts`
+const char* FrameMaker(); // who made the last frames: "DLSS FG", "FSR 3.1 FG" or ""                         // the settings window's rows into the upscalers' `opts`
 }

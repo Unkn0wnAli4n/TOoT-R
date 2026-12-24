@@ -32,7 +32,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASES = {"main": 0x800000000, "subsdk0": 0x810000000, "sdk": 0x820000000}
-LONGSHOT_BASE = 0x80020000  # (addresses written as G(...): main + this)
+MAIN_BASE = 0x80020000  # (addresses written as G(...): main + this)
 
 
 def text_of(data, module):
@@ -191,7 +191,7 @@ def places():
             used.add(("main", int(off, 16)))
         if os.path.basename(path) == "debug_tools.cpp":
             for a in re.findall(r"\bG\(0x([0-9a-f]+)\)", text):
-                used.add(("main", int(a, 16) - LONGSHOT_BASE))
+                used.add(("main", int(a, 16) - MAIN_BASE))
     return sites, used
 
 

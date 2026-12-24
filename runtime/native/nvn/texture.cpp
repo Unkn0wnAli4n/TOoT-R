@@ -23,7 +23,7 @@
 #include <cstdlib>
 #include "texture.h"
 #include "pipeline_list.h"
-#include "longshot_upscale.h"
+#include "upscale_bridge.h"
 #include "batch.h"
 
 using namespace rt;

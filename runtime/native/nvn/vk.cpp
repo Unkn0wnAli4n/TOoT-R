@@ -32,7 +32,7 @@ void CreateInstance(VulkanContext& vk) {
         std::vector<VkExtensionProperties> have(n); vkEnumerateInstanceExtensionProperties(nullptr, &n, have.data());
         for (const auto& e : have) if (!std::strcmp(e.extensionName, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME)) { extensions.push_back(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME); break; }
     }
-    {   // (NVIDIA DLSS's, in a build with it: the vendored upscalers, longshot_upscale.cpp)
+    {   // (NVIDIA DLSS's, in a build with it: the vendored upscalers, upscale_bridge.cpp)
         u32 n = 0; vkEnumerateInstanceExtensionProperties(nullptr, &n, nullptr);
         std::vector<VkExtensionProperties> have(n); vkEnumerateInstanceExtensionProperties(nullptr, &n, have.data());
         mkwvk::dlss_instance_extensions(extensions, have);

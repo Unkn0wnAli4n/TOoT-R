@@ -1,9 +1,8 @@
-"""(From Longshot, scripts/ngx_sdk.py, GPL-3.0-or-later; its messages name this project where they named Longshot.)
-NVIDIA's DLSS SDK files for a local build with NVIDIA DLSS Super Resolution (LONGSHOT_NGX_SDK, gpu/vk/vk_dlss.cpp).
+"""NVIDIA's DLSS SDK files for a build with NVIDIA DLSS (OOT_NGX_SDK=<sdk folder>). Origin and licence: PROVENANCE.md.
 
-NVIDIA's files are not part of Longshot and are never committed or bundled: they are under NVIDIA's own license (the DLSS
-SDK's LICENSE.txt, fetched beside them; read it before using them). This fetches them from NVIDIA's DLSS repository at one
-pinned release, each file checked against its SHA-256, into <sdk folder>:
+NVIDIA's files are not part of this project and are never committed or bundled: they are under NVIDIA's own license (the
+DLSS SDK's LICENSE.txt, fetched beside them; read it before using them). This fetches them from NVIDIA's DLSS repository
+at one pinned release, each file checked against its SHA-256, into <sdk folder>:
   - LICENSE.txt and the SDK's headers (include/), the same for every platform;
   - the library the build links (lib/): libnvsdk_ngx.a on Linux, nvsdk_ngx_s.lib (the /MT one) on Windows;
   - the runtimes NGX loads (runtime/): DLSS's, libnvidia-ngx-dlss.so.<version> on Linux and nvngx_dlss.dll on Windows, and
@@ -12,16 +11,13 @@ pinned release, each file checked against its SHA-256, into <sdk folder>:
 The NGX core itself comes with NVIDIA's driver (libnvidia-ngx.so on Linux; _nvngx.dll on Windows, which is loaded from the
 driver's own folder and is never to be put beside the game).
 
-Usage:  python -I scripts/ngx_sdk.py [--accept-nvidia-license] [--platform linux|windows] [--game <game folder>]
-                                     [--runtime-dir <folder>] [--build-only] [<sdk folder>]
-  <sdk folder>: default build-linux/ngx-sdk on Linux, work/ngx-sdk on Windows
-  --game: the DLSS runtimes copied into <game folder>/ngx too, where the game looks first (nx2/make_game.py does the same
-          for the folder it builds when LONGSHOT_NGX_SDK is set)
-  --runtime-dir: the runtimes copied into that folder instead (Linux: $XDG_DATA_HOME/longshot/ngx; Windows:
-          %LOCALAPPDATA%\\Longshot\\ngx. RX_VK_DLSS_DIR names another when the game runs)
-  --build-only: only what the build reads, not the runtimes (CI's link check)
-  --accept-nvidia-license: NVIDIA's license accepted without the question (scripts, the Longshot Launcher's DLSS switch, CI)
-Then build with LONGSHOT_NGX_SDK=<sdk folder>.
+Usage:  python -I tools/ngx_sdk.py [--accept-nvidia-license] [--platform linux|windows] [--game <game folder>]
+                                   [--runtime-dir <folder>] [--build-only] [<sdk folder>]
+  --game: the DLSS runtimes copied into <game folder>/ngx too, where the game looks first
+  --runtime-dir: the runtimes copied into that folder instead
+  --build-only: only what the build reads, not the runtimes
+  --accept-nvidia-license: NVIDIA's license accepted without the question (the installer's DLSS box)
+Then build with OOT_NGX_SDK=<sdk folder>.
 """
 import argparse
 import hashlib
@@ -216,7 +212,7 @@ def main(argv=None):
     for folder in ([os.path.join(a.game, "ngx")] if a.game else []) + ([a.runtime_dir] if a.runtime_dir else []):
         print("ngx-sdk: the DLSS runtime in %s" % install_runtime(sdk, a.platform, folder), flush=True)
         print("ngx-sdk: DLSS Frame Generation's in %s" % os.path.join(folder, runtime_name(a.platform, "framegen")), flush=True)
-    print("ngx-sdk: build with LONGSHOT_NGX_SDK=%s" % sdk, flush=True)
+    print("ngx-sdk: build with OOT_NGX_SDK=%s" % sdk, flush=True)
     return 0
 
 

@@ -68,7 +68,7 @@ inline size_t ScaleFogIntegration(IR::Program& program, f32 scale) {
     return matches.size();
 }
 
-// The meshlet culling task shader (Hookshot b2d948b, issue 817): it walks every cell of a coarse depth grid a meshlet
+// The meshlet culling task shader : it walks every cell of a coarse depth grid a meshlet
 // covers, and on RDNA 2 (the Steam Deck) one draw ran past the kernel's GPU timeout: the GPU was reset (and the Deck
 // froze). Its answer is visible = (result & 1) | (c3[2320] & 4), bit 4 being the game's own "draw everything": that
 // test becomes true and dead code elimination removes the grid walk. Every meshlet is drawn (the rasterizer clips what
@@ -109,7 +109,7 @@ inline size_t MeshletCullingOff(IR::Program& program) {
 // OOT_MESH_NOCULL=1/0 (vk.cpp sets 1 on AMD and Intel unless given).
 inline bool MeshNoCull() { static const bool on = std::getenv("OOT_MESH_NOCULL") && std::atoi(std::getenv("OOT_MESH_NOCULL")) != 0; return on; }
 
-// OOT_FOG_SCALE (default 1: off; Hookshot uses 0.08, Orchid 0.25). OOT_NAN_GUARD=0 disables the guard.
+// OOT_FOG_SCALE (default 1: off; 0.08 and 0.25 are values others use). OOT_NAN_GUARD=0 disables the guard.
 inline f32 FogScale() { static const f32 s = std::getenv("OOT_FOG_SCALE") ? (f32)std::atof(std::getenv("OOT_FOG_SCALE")) : 1.0f; return s; }
 inline bool NanGuard() { static const bool on = !std::getenv("OOT_NAN_GUARD") || std::atoi(std::getenv("OOT_NAN_GUARD")) != 0; return on; }
 } // namespace nvshader::passes

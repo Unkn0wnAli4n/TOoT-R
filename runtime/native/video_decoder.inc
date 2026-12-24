@@ -17,7 +17,7 @@
 #include <time.h>
 #include <string.h>
 
-/* (from Longshot ae7b1165) The decoder's input limit. The console's decoder takes only so much compressed data at a time: a
+/* The decoder's input limit. The console's decoder takes only so much compressed data at a time: a
    submission it has no room for fails with RESULT_INPUT_FULL (the game keeps the data and submits again later), and its
    submission-ready event is clear until there is room. Here every submission was taken, so the movie player put a whole
    movie in at once, and the thread that does it is also the one that takes the pictures: while it was busy submitting
@@ -44,7 +44,7 @@ static int video_log(void) {   /* HOS_VIDEO_LOG=1: submissions and acquisitions 
 typedef struct {
     int w, h, format, count;
     uint8_t *rgba, *nv12;
-    uint64_t mem, mem_size;   /* (hookshot) the pool's guest memory: where the hardware decoder writes its pictures */
+    uint64_t mem, mem_size;   /* the pool's guest memory: where the hardware decoder writes its pictures */
 } Pool;
 /* the preference MakeDecodeImagePreference returns (the caller's buffer is larger: only these fields are ours) */
 typedef struct { uint32_t magic; uint16_t w, h; uint32_t format, tiling; } Pref;
@@ -56,7 +56,7 @@ typedef struct Pending { AVPacket *pkt; struct Pending *next; } Pending;
 
 typedef struct {
     AVCodecContext *ctx;
-    void *mf;                        /* (hookshot) an AV1 decoder on Media Foundation instead of ctx */
+    void *mf;                        /* an AV1 decoder on Media Foundation instead of ctx */
     AVPacket *pkt;
     AVFrame *frame;
     struct SwsContext *sws;
@@ -77,7 +77,7 @@ typedef struct {
     int64_t refused;                 /* submissions refused while the decoder was full */
     uint64_t ready;                  /* its submission-ready event (0: not asked for); ready_clear: clear now, the decoder full */
     int ready_clear;
-    int clock_set;                   /* (hookshot) the movie's clock: the picture at clock_pts was due at clock_ns */
+    int clock_set;                   /* the movie's clock: the picture at clock_pts was due at clock_ns */
     int64_t clock_ns, clock_pts;
     pthread_mutex_t lock;
 } Dec;
@@ -137,7 +137,7 @@ HLE(_ZN2nn5codec26InitializeDecoderImagePoolEPNS0_25VideoDecoderImagePoolTypeEPv
     o->count = (int)ARG(4) > 0 ? (int)ARG(4) : 1;
     o->rgba = (uint8_t *)calloc((size_t)o->count, (size_t)o->w * o->h * 4);
     o->nv12 = (uint8_t *)calloc((size_t)o->count, (size_t)o->w * o->h * 3 / 2);
-    /* (from Longshot 67451f4e) video black, not zeros. A buffer the game takes before the decoder's first picture is shown as
+    /* video black, not zeros. A buffer the game takes before the decoder's first picture is shown as
        it is (dec_acquire: "nothing decoded, the buffer again", up to ~100 ms into a movie's start), and NV12 zeros are
        bright green (luma 0 with no chroma): one green frame where a movie opens. Luma 16, chroma 128 is black; the RGBA
        opaque black */
@@ -167,7 +167,7 @@ HLE(_ZN2nn5codec26ReadDecoderOutputImageRgbaEPKNS0_25VideoDecoderImagePoolTypeEj
     const Pool *o = (const Pool *)host_of(ARG(0), POOL_MAGIC);
     const uint32_t i = (uint32_t)ARG(1), x = (uint16_t)ARG(2), y = (uint16_t)ARG(3), w = (uint16_t)ARG(4), h = (uint16_t)ARG(5);
     const uint64_t dst = ARG(6), stride = ARG(7) ? ARG(7) : (uint64_t)w * 4;
-    {   /* (hookshot, HOS_VIDEO_LOG) the first reads, with where they go */
+    {   /* the first reads, with where they go */
         static int n;
         if (video_log() && __atomic_add_fetch(&n, 1, __ATOMIC_RELAXED) <= 4)
             hos_log("video: ReadDecoderOutputImageRgba(pool %s, index %u, %u,%u %ux%u, dst %#llx stride %llu)",
@@ -307,7 +307,7 @@ static void queue_frame(Dec *d, const AVFrame *f) {
     uint8_t *dst[4] = {p.rgba, NULL, NULL, NULL};
     int dst_stride[4] = {w * 4, 0, 0, 0};
     if (d->sws) sws_scale(d->sws, (const uint8_t *const *)f->data, f->linesize, 0, h, dst, dst_stride);
-    if (f->format == AV_PIX_FMT_NV12) {   /* (hookshot: Media Foundation's pictures) */
+    if (f->format == AV_PIX_FMT_NV12) {   /* (Media Foundation's pictures) */
         for (int y = 0; y < h; y++) memcpy(p.nv12 + (size_t)y * w, f->data[0] + (size_t)y * f->linesize[0], (size_t)w);
         for (int y = 0; y < h / 2; y++)
             memcpy(p.nv12 + (size_t)w * h + (size_t)y * w, f->data[1] + (size_t)y * f->linesize[1], (size_t)w);
@@ -368,7 +368,7 @@ static void decode_next(Dec *d) {
         d->phead = n->next;
         if (!d->phead) d->ptail = NULL;
         if (d->npending > 0) d->npending--;
-        if (d->mf) {   /* (hookshot) */
+        if (d->mf) {   /* */
             if (n->pkt) {
                 d->eos = 0;
                 mf_av1_decode(d->mf, n->pkt->data, (size_t)n->pkt->size, n->pkt->pts, mf_picture, d);
@@ -549,7 +549,7 @@ static void dec_acquire(Ctx *c) {
     decode_pending(d);
     /* (tootr) not before the stream's first submission: the game takes its first buffers before it submits anything, and
        each of those waited the whole ~100 ms for a picture that could not come: a movie started ~0.3 s late */
-    /* (100 ms by the clock: 50 sleeps of 2 ms take 250 ms where a sleep is 4-5 ms - Longshot cc04531b) */
+    /* (100 ms by the clock: 50 sleeps of 2 ms take 250 ms where a sleep is 4-5 ms) */
     struct timespec t0; clock_gettime(CLOCK_MONOTONIC, &t0);
     for (int tries = 0; !d->qn && !d->eos && d->submits > 0 && tries < 50; tries++) {
         struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
@@ -582,7 +582,7 @@ static void dec_acquire(Ctx *c) {
         RET(0);
         return;
     }
-    {   /* (hookshot) The game takes one picture a frame, and the sound plays on: under 60 fps the movie fell behind its
+    {   /* The game takes one picture a frame, and the sound plays on: under 60 fps the movie fell behind its
            sound (the intro "slow motion, audio ahead", issues 146 and 179). Pictures behind the movie's clock are skipped:
            the next ones decoded, as the whole movie is submitted at once. HOS_VIDEO_NO_CATCHUP=1: as before */
         static int off = -1;
@@ -617,7 +617,7 @@ static void dec_acquire(Ctx *c) {
     for (int y = 0; y < h / 2; y++)
         memcpy(o->nv12 + (size_t)o->w * o->h + (size_t)y * o->w, p->nv12 + (size_t)p->w * p->h + (size_t)y * p->w,
                (size_t)w);
-    /* (hookshot) and into the pool's guest memory, as the hardware decoder leaves it: OoT copies it from there
+    /* and into the pool's guest memory, as the hardware decoder leaves it: OoT copies it from there
        straight into its luma and chroma textures (NV12, pitch = width, chroma right after the luma rows; RGBA when the
        memory has room for it and the pool's format is not NV12's) */
     if (o->mem && o->mem_size) {
@@ -632,7 +632,7 @@ static void dec_acquire(Ctx *c) {
     d->slot_pts[slot] = p->pts;
     d->slot_last[slot] = p->last;
     d->busy[slot] = 1;
-    {   /* (hookshot) HOS_VIDEO_LOG: the picture's time against the time since the first, to see the picture fall behind the sound */
+    {   /* HOS_VIDEO_LOG: the picture's time against the time since the first, to see the picture fall behind the sound */
         static int64_t first_ns, first_pts;
         if (d->acquires == 1) first_ns = hos_now_ns(), first_pts = p->pts;
         if (video_log() && d->acquires % 60 == 0)
@@ -753,7 +753,7 @@ HLE(_ZN2nn5codec29AcquireVp9DecoderOutputBufferEPjPNS_2gs16NativeSyncHandleEPNS0
 HLE(_ZN2nn5codec29ReleaseVp9DecoderOutputBufferEPNS0_14Vp9DecoderTypeEjNS_2gs16NativeSyncHandleE) { dec_release(c); }
 HLE(_ZN2nn5codec35GetVp9DecoderOutputBufferPropertiesEPtS1_S1_S1_PNS_8TimeSpanEPbPNS0_14Vp9DecoderTypeEj) { dec_properties(c); }
 
-/* (hookshot) AV1: OoT's movies. FFmpeg's AV1 decoder if the build has one, else Media Foundation (host/mf_av1.c).
+/* AV1: OoT's movies. FFmpeg's AV1 decoder if the build has one, else Media Foundation (host/mf_av1.c).
    Initialize...ByTransferMemory(decoder, memory, size, ?, u16 width, u16 height, ...), ...ByRemoteMemory(decoder,
    size, u16 width, u16 height, ...) */
 HLE(_ZN2nn5codec36InitializeAv1DecoderByTransferMemoryEPNS0_14Av1DecoderTypeEPvmmttjNS0_23VideoDecoderInputFormatENS0_24VideoDecoderOutputFormatENS0_22VideoDecoderOutputModeE) {

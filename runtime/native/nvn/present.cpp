@@ -39,7 +39,7 @@ extern "C" volatile unsigned long long oot_dynres_context;
 #include "batch.h"
 #include "output.h"
 #include "latency.h"
-#include "longshot_upscale.h"
+#include "upscale_bridge.h"
 #include "../../logfile.h"
 #include "pipeline_list.h"
 
