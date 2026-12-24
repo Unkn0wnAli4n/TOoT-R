@@ -1,156 +1,208 @@
 # TOoT:R (The Ocarina of Time: Recomp)
 
-A native PC port of **The Legend of Zelda: Ocarina of Time** (Nintendo Switch 2 release), made by
-static recompilation: the game's AArch64 code is translated to C++ and compiled for x86-64, and the
-console's system functions (files, input, sound, video, threads) and its graphics API are
-reimplemented on SDL3, Vulkan and FFmpeg. No emulator runs.
+A native PC port of **The Legend of Zelda: Ocarina of Time** (Nintendo Switch 2 release) for Linux
+and Windows. No emulator runs: the game's own code is translated ahead of time into a program for
+your PC, and the console's system and graphics are reimplemented on SDL3, Vulkan and FFmpeg.
 
-**This repository contains no game code or assets.** The installer builds the port from your own
-legally obtained dump of the game, on your machine.
+**This repository contains no game code or assets.** The installer builds the port on your machine
+from your own legally obtained dump of the game.
 
-## What it can do
+[Download the latest release](https://github.com/Unkn0wnAli4n/TOoT-R/releases/latest) ·
+[Discord](https://discord.gg/6j7FJ282np) ·
+[Report a problem](https://github.com/Unkn0wnAli4n/TOoT-R/issues)
 
-- **Upscalers.** One *Upscaler* setting chooses what makes the picture: the game's own neural
-  network, **NVIDIA DLSS** (DLAA at the Native quality step, with a choice of DLSS model),
-  **AMD FSR 3.1** on any GPU, **AMD FSR 4** (experimental; it uses AMD's FSR 4 library for Vulkan
-  when your PC has one), or none, with or without FXAA. One Render Resolution setting carries the
-  quality steps (100% is DLAA, then Quality, Balanced, Performance, Ultra Performance), and there is
-  a sharpness control.
-- **Output resolution.** From 480p and 720p for slow graphics cards, through the game's own 1440p,
-  up to **4K**.
-- **Settings change while you play.** Resolution, aspect ratio, upscaler, detail, sound output and
-  mods all apply at once. Only the graphics card, the game's language and the button icons need a
-  restart.
-- **Frame generation.** 2x and more, with NVIDIA DLSS Frame Generation where it runs and AMD
-  FSR 3.1's everywhere else. It never makes more frames than your display shows, and the FPS counter
-  shows the rate you see.
-- **High frame rates.** The game runs above 60 frames per second at the right speed: caps from 15
-  to 240, or uncapped. Game logic that counts whole 60 Hz frames (sound, the day's clock, water,
-  songs, physics steps) is kept right at every rate. VSync on, off or adaptive (for variable refresh rate displays).
-- **Displays.** Windowed or fullscreen; the game's 16:9 picture, or one drawn for 4:3, 16:10, 21:9,
-  32:9 or your display's own shape, with the HUD at the screen's edges or kept in the middle. **HDR** output
-  (experimental) with peak brightness, paper white and highlight controls.
-- **Detail settings.** Presets from Low to Ultra and the original look; shadow quality, foliage
-  shadows, foliage, grass and shadow distance, object detail, contact shadows, texture filtering,
-  texture detail and more, each explained in the settings window. A first start picks a preset for
-  your graphics card.
-- **Controls.** Any controller with rumble and **gyro aiming**; keyboard and mouse with a direct
-  mouse camera and the **mouse as a pointer in the game's menus**. Every control can be rebound,
-  with keys of their own for the ocarina's notes.
-- **Game options.** Field of view, camera speed, text speed, skipping the opening and cutscenes,
-  a tap of R or L to cycle the item on ZR, a pause key, pausing in the background.
-- **Cheats and hacks.** Infinite health, rupees and magic, damage taken from none to quadruple, autosave
-  off; game speed and movement speed. In play, the Cheats tab also has **teleport** to 31 places,
-  **set the time of day**, **switch Link's age**, an **inventory editor**, **flight** (no clip), a
-  **free camera**, and mark / return to a place.
-- **Mods.** RomFS mods in the layout emulators use work as they are: put a mod in
-  `<install folder>/mods/<name>/romfs/...` and its files replace or add to the game's. Folders whose
-  names start with `-` or `_` are off; where two mods have the same file, the one sorting last wins.
-  Turning one on or off applies at the next area. Code patches (`exefs`: `.ips` and `.pchtxt`) are
-  built into the game, which takes a rebuild.
-- **Language and text.** The game's 16 languages, and larger dialogue text (up to 175%).
-- **Low latency.** NVIDIA Reflex, or AMD Anti-Lag 2 where the driver has it.
-- **FPS counter** with a frame time graph and details (GPU and renderer time, video memory), in any
-  corner. A choice of graphics card and sound output on PCs with several.
-- **Game files.** Compressed `.nup` packages are read as well as uncompressed ones.
+## Contents
 
-NVIDIA DLSS is not part of this project and is not distributed with it. When you tick the DLSS
-option, the installer downloads NVIDIA's DLSS files from NVIDIA's own repository onto your PC, under
-NVIDIA's licence, which you accept there. Without it everything else works the same. On Windows
-DLSS is new and has not been tried on many PCs yet; tell us how it runs.
+- [Quick start](#quick-start)
+- [Requirements](#requirements)
+- [Features](#features)
+- [Playing](#playing)
+- [Mods](#mods)
+- [Updates](#updates)
+- [Troubleshooting](#troubleshooting)
+- [Steam Deck](#steam-deck)
+- [Building from source](#building-from-source)
+- [License](#license)
 
-## Steam Deck: work in progress
+## Quick start
 
-The Steam Deck build starts and plays, but it is **not finished**: the frame rate is not yet stable
-in the heavier areas, and long sessions can still stutter or stop. Expect problems, and please
-report what you find. PC (Linux and Windows) is the supported way to play for now.
+1. Have your dump of the game ready as a single **`.nup`** file (title ID `0400486024DEC000`).
+2. Download the installer from the
+   [latest release](https://github.com/Unkn0wnAli4n/TOoT-R/releases/latest):
+   - **Linux:** `TOoT-R-Installer-x86_64.AppImage`. Make it executable (`chmod +x`, or
+     Properties → Permissions) and open it.
+   - **Windows:** `TOoT-R-Installer.exe`.
+3. Point the installer at your game file and pick a folder. It shows each step with its progress
+   and the time left. The first build compiles the whole game: 15 to 60 minutes, depending on the
+   processor.
+4. Start **TOoT:R** from the menu (or run `tootr`). Press **F1** in the game for the settings.
+
+The installer adds a `tootr` command and a menu entry on Linux, and Start menu and desktop shortcuts
+on Windows. The game, its saves and its settings all live in the folder you chose
+(`~/.local/share/tootr` on Linux and `%LOCALAPPDATA%\tootr` on Windows by default).
+
+**Linux needs nothing installed.** The AppImage carries its own build environment and builds inside
+the install folder, with no packages and no password, so it also works on systems whose own files
+are read-only (SteamOS, Bazzite and other immutable distributions). Only where a system allows no
+unprivileged sandboxes does it fall back to the distribution's packages (pacman, apt, dnf or
+zypper, after asking for your password). On Windows the build tools are MSYS2, set up automatically.
 
 ## Requirements
 
-- An x86-64 PC with a Vulkan 1.3 GPU and driver supporting `VK_EXT_external_memory_host`
-  (current NVIDIA and AMD drivers do). 16 GB of RAM recommended for the build.
-- A graphics card with **6 GB of video memory or more** is recommended. Cards with **4 GB** run the
-  game at Texture Detail Lowest (picked automatically there), but busy areas such as Hyrule Field and
-  the Market can fill the card: expect lower frame rates and, after a while, the odd graphical glitch
-  (HUD pieces or the minimap drawn wrong) until the next area change. Future updates may improve
-  low-memory cards further, but that isn't promised.
-- Linux, or Windows 10 1809+ / Windows 11.
-- Your dump of the game as a single **`.nup`** file (title ID `0400486024DEC000`). Update **v131072**
-  is the version this port is made and tested with. Other updates are not refused: the build finds
-  what it needs in the game's own code by what that code looks like, and leaves out the options whose
-  code a version does not have (the build's log names them). An untested update may still not run.
-- About 10 GB of free space while building (Windows: 16 GB, with MSYS2), ~3 GB afterwards (plus the
-  game file, which stays where it is).
+| | |
+| --- | --- |
+| **System** | Linux, or Windows 10 1809+ / Windows 11, on an x86-64 processor |
+| **Graphics** | Vulkan 1.3 with `VK_EXT_external_memory_host` (current NVIDIA and AMD drivers have it) |
+| **Video memory** | 6 GB or more recommended; 4 GB runs with limits (below) |
+| **Memory** | 16 GB recommended for the build |
+| **Disk** | About 10 GB while building (16 GB on Windows, with MSYS2), about 3 GB afterwards |
+| **Game** | Your own `.nup` dump; update **v131072** is the tested version |
 
-The first build compiles the whole game and takes roughly 15–60 minutes depending on the CPU.
+**4 GB graphics cards** run the game at Texture Detail Lowest, chosen automatically. Busy areas such
+as Hyrule Field and the Market can still fill the card: expect lower frame rates and, after a while,
+the odd graphical glitch (HUD pieces or the minimap drawn wrong) until the next area change. The
+480p to 900p output resolutions help most there.
 
-## Install
+**Other game updates** are not refused. The build finds what it needs in the game's code by what
+that code looks like, and leaves out the options whose code a version does not have (the build's log
+names them). An untested update may still not run.
 
-Download the installer for your system from the
-[latest release](https://github.com/Unkn0wnAli4n/TOoT-R/releases/latest):
+## Features
 
-Join Discord for support:
-[discord](https://discord.gg/6j7FJ282np)
+### Picture
 
-- **Linux (and Steam Deck, work in progress):** `TOoT-R-Installer-x86_64.AppImage`. Make it executable (`chmod +x`, or
-  Properties → Permissions) and open it.
-- **Windows:** `TOoT-R-Installer.exe`.
+- **Upscalers.** One setting chooses what makes the picture: the game's own neural network,
+  **NVIDIA DLSS** (DLAA at the Native step, with a choice of DLSS model), **AMD FSR 3.1** on any
+  graphics card, **AMD FSR 4** (experimental, where your PC has AMD's FSR 4 library for Vulkan), or
+  none, with or without FXAA. Render Resolution carries the quality steps, and there is a sharpness
+  control.
+- **Output resolution** from 480p to **4K**, with the game's own 1440p in between.
+- **Aspect ratios.** The game's 16:9 picture, or one drawn for 4:3, 16:10, 21:9, 32:9 or your
+  display's own shape, with the HUD at the screen's edges or kept in the middle.
+- **Frame generation**, 2x and more: NVIDIA DLSS Frame Generation where it runs, AMD FSR 3.1's
+  everywhere else. It never makes more frames than your display shows.
+- **High frame rates.** Caps from 15 to 240, or uncapped, with the game at the right speed. Logic
+  that counts whole 60 Hz frames (sound, the day's clock, water, songs, physics) stays right at
+  every rate. VSync on, off or adaptive.
+- **HDR** output (experimental) with peak brightness, paper white and highlight controls.
+- **Detail settings.** Presets from Low to Ultra and the original look, plus shadows, foliage,
+  grass, draw distances, object detail, texture filtering and texture detail, each explained in the
+  settings window. A first start picks a preset for your graphics card.
+- **Low latency** with NVIDIA Reflex, or AMD Anti-Lag 2 where the driver has it.
 
-The installer finds or asks for your game file and the folder to install into (default:
-`~/.local/share/tootr` on Linux, `%LOCALAPPDATA%\tootr` on Windows), then shows each step of the
-installation with its progress, the file being compiled and the time left. When it is done it adds a
-`tootr` command and an application menu entry (Linux) or Start menu and desktop shortcuts (Windows).
-The game, its saves and settings all live in the chosen folder.
+### Settings that apply while you play
 
-**Linux needs nothing installed.** The AppImage carries its own build environment (compilers, CMake,
-Ninja, Python and the libraries the game uses), unpacks it into the install folder and builds inside
-it in a sandbox: no packages and no password, so it also installs on systems whose own files are
-read-only (SteamOS, Bazzite and other immutable distributions). The libraries the game needs are
-placed beside it. Only where a system allows no unprivileged sandboxes does the installer fall back
-to the distribution's packages (pacman, apt, dnf or zypper, after asking for your password). On
-Windows the build tools are MSYS2, set up automatically.
+Resolution, aspect ratio, upscaler, quality profile, detail, sound output and mods change at once,
+without leaving the game. Three settings need a restart, which the settings window offers with one
+button: the graphics card, the game's language and the button icons.
 
-**Steam Deck (work in progress, see above):** run the AppImage in Desktop Mode. Afterwards open
-Steam, choose *Games → Add a Non-Steam Game* and tick TOoT:R, and it appears in Gaming Mode. A first
-start on a Deck picks the Steam Deck graphics preset.
+### Controls
 
-From a clone of this repository the same installation runs in a terminal: `./install.sh` (Linux,
-`--nup FILE`, `--dir FOLDER`, `--no-deps`) or `install.cmd` (Windows).
+- **Controllers:** any SDL gamepad, with rumble and **gyro aiming**, Nintendo or Xbox button layout,
+  dead zone and camera inversion.
+- **Keyboard and mouse:** a direct mouse camera, the **mouse as a pointer in the game's menus**, and
+  keys for the ocarina's notes.
+- Every control can be rebound.
+
+### Game options
+
+Field of view, camera speed, text speed and size (up to 175%), skipping the opening and cutscenes,
+a tap of R or L to cycle the item on ZR, a pause key, pausing in the background, and the game's
+16 languages.
+
+### Cheats and tools
+
+Infinite health, rupees and magic; damage taken from none to quadruple; game speed and movement
+speed; autosave off. In play there is also **teleport** to 31 places, **time of day**, **Link's
+age**, an **inventory editor**, **flight** (no clip), a **free camera**, and mark / return to a
+place.
+
+Flight moves Link past the game's own collision. After turning it off he can stumble on steps until
+the next area change; Teleport is the better way to travel.
+
+### Extras
+
+- An **FPS counter** with a frame time graph and details (GPU and renderer time, video memory).
+- A choice of graphics card and sound output on PCs with several.
+- Compressed `.nup` packages are read as well as uncompressed ones.
+
+### About NVIDIA DLSS
+
+DLSS is not part of this project and is not distributed with it. When you tick the DLSS option, the
+installer downloads NVIDIA's DLSS files from NVIDIA's own repository onto your PC, under NVIDIA's
+licence, which you accept there. Without it everything else works the same. On Windows DLSS has not
+been tried on many PCs yet.
 
 ## Playing
 
-Start **TOoT:R** from the menu, or run `tootr`. (Starting `app/tootr` in the install folder by hand
-works too.)
+**F1** or **Insert** opens the settings window (**Select + Start** on a controller). Its tabs cover
+graphics, game, cheats, hacks, controller, keyboard and mouse, and mods.
 
-**F1** or **Insert** shows or hides the settings window (**Select + Start** together on a
-controller): graphics, game, cheats, hacks, controller, and keyboard and mouse, each on its own tab. Every control
-can be rebound there: click a binding, then press the new key, mouse button or controller button.
+Default keyboard and mouse controls:
 
-- **Controller:** any SDL gamepad, with rumble and gyro aiming. Nintendo or Xbox button layout,
-  dead zone, camera inversion.
-- **Keyboard and mouse:** WASD move, the mouse turns the camera (Escape frees the mouse, a click
-  takes it back), left click attack (Y), right click target (ZL), E = A, Shift = B, Space = X,
-  F = ZR, Q/R = L/R, Enter = +, M = −, 1-4 the D-pad, Caps Lock walks. **F11** or Alt+Enter
-  switches fullscreen.
+| Action | Key |
+| --- | --- |
+| Move | W A S D (Caps Lock walks) |
+| Camera | Mouse (Escape frees the mouse, a click takes it back) |
+| Attack (Y) | Left click |
+| Target (ZL) | Right click |
+| A / B / X | E / Shift / Space |
+| ZR | F |
+| L / R | Q / R |
+| + / − | Enter / M |
+| D-pad | 1 to 4 |
+| Ocarina notes | 1 to 5 while the ocarina is out |
+| Fullscreen | F11 or Alt+Enter |
 
-Data (saves, settings, shader caches) lives in the install folder.
+## Mods
 
-**If something goes wrong:** every run writes a log to `logs/tootr.log` in the install folder (the three
-runs before it are kept beside it, with the launcher's and the last build's output). A fatal error
-shows a message with the reason. Attach `tootr.log` when you report a problem, or the zip the
-**Problem Report** button makes (logs and settings, nothing private).
+RomFS mods in the layout emulators use work as they are. Put a mod in
+`<install folder>/mods/<name>/romfs/...` and its files replace or add to the game's.
+
+- Turn mods on and off in the settings window's Mods tab while you play; **Reload Mods** picks up a
+  mod you copied in or changed. The game takes a mod's files the next time it loads them (the next
+  area, or a menu opened again).
+- Folders whose names start with `-` or `_` are off. Where two mods have the same file, the one
+  whose name sorts last wins.
+- Code patches (`exefs`: `.ips` and `.pchtxt`) are built into the game, which takes a rebuild.
 
 ## Updates
 
-Each start checks this repository for a newer version. When there is one, the launcher downloads
-it and rebuilds before starting. Usually only the runtime is rebuilt (a minute or two). The full
-game code is recompiled only when the recompiler changes. If an update fails to build, the
-installed version keeps running. Set `OOT_RECOMP_NO_UPDATE=1` to skip the check. To update by
-hand, run `python3 ~/.local/share/tootr/source/installer/launcher.py update`.
+Each start checks this repository for a newer version. When there is one, the launcher downloads it
+and rebuilds before starting. Usually only the runtime is rebuilt, which takes a minute or two; the
+game's code is compiled again only when the recompiler changes, and then only the parts that came
+out different. If an update fails to build, the installed version keeps running.
 
-To point the install at a different copy of the game, run `launcher.py set-game`.
+- `OOT_RECOMP_NO_UPDATE=1` skips the check.
+- `python3 ~/.local/share/tootr/source/installer/launcher.py update` updates by hand.
+- `launcher.py set-game` points the install at a different copy of the game.
 
-## Development
+## Troubleshooting
+
+Every run writes a log to `logs/tootr.log` in the install folder. The three runs before it are kept
+beside it, with the launcher's and the last build's output. A fatal error shows a message with the
+reason, and if the picture stops for ten seconds the log records what each part of the game was
+waiting on.
+
+When you report a problem, attach `tootr.log`, or the zip the settings window's **Problem Report**
+button makes (logs and settings, nothing private), and say which graphics card you have.
+
+## Steam Deck
+
+The Steam Deck build starts and plays, but it is **a work in progress**: the frame rate is not yet
+stable in the heavier areas, and long sessions can still stutter or stop. PC is the supported way to
+play for now.
+
+To try it, run the AppImage in Desktop Mode. Afterwards open Steam, choose *Games → Add a Non-Steam
+Game* and tick TOoT:R, and it appears in Gaming Mode. A first start on a Deck picks the Steam Deck
+graphics preset.
+
+## Building from source
+
+From a clone, the same installation runs in a terminal: `./install.sh` on Linux (`--nup FILE`,
+`--dir FOLDER`, `--no-deps`) or `install.cmd` on Windows.
+
+For development:
 
 ```sh
 tools/dev.sh            # run the last build (builds first if there is none)
@@ -158,17 +210,16 @@ tools/dev.sh build      # (re)build from this working tree into .dev/
 tools/dev.sh build-run  # (re)build, then run
 ```
 
-`tools/build_game.py --help` describes the pipeline. The installers are built with
-`tools/package/appimage.sh` (Linux) and `tools/package/windows.sh` (Windows, cross-compiled with clang;
-`MINGW_SYSROOT` names a MinGW-w64 sysroot such as MSYS2's `clang64`).
+`tools/build_game.py --help` describes the pipeline. Compiled objects of the game's code are kept
+between builds, so a change that leaves most of it as it was takes a few minutes instead of the
+full compile.
 
-## Status
-
-The game is playable from start on PC with a controller or keyboard and mouse. Some rendering
-details are still in progress, the Windows port is less tested than Linux, and the Steam Deck is a
-work in progress. Please report issues.
+The installers are built with `tools/package/appimage.sh` (Linux) and `tools/package/windows.sh`
+(Windows, cross-compiled with clang; `MINGW_SYSROOT` names a MinGW-w64 sysroot such as MSYS2's
+`clang64`).
 
 ## License
 
 GPL-3.0-or-later (see `LICENSE`). Third-party code under `third_party/` keeps its own license and
-notices; see the PROVENANCE/LICENSE files there and `PROVENANCE.md`.
+notices; see the PROVENANCE and LICENSE files there, and `PROVENANCE.md` for code adapted from other
+projects.
