@@ -1,3 +1,5 @@
+#include <cstdlib>
+#include <cstring>
 #include <algorithm>
 #include <unordered_set>
 // NVN command buffers: recording into host command lists, and the executor.

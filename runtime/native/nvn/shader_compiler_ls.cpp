@@ -1,5 +1,6 @@
 // Native Ampere instructions -> SPIR-V through the translator in third_party/shader-ls (see its PROVENANCE.md; built with -DOOT_SHADER=longshot).
 // The same interface as shader_compiler.cpp; what differs in the translators' contracts is mapped here.
+#include <optional>
 #include <algorithm>
 #include <cstdio>
 #include <cstring>

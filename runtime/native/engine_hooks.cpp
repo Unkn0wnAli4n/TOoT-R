@@ -1,6 +1,7 @@
 // Engine hooks: what the calls tools/oot_patches.py puts into the recompiled game do (oot_site, oot_call, oot_fn; the
 // site numbers are that file's). Each reads the settings window's value every time, so a setting applies at once and
 // its default leaves the game as it shipped. Guest addresses are host addresses in this runtime.
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>

@@ -1,3 +1,4 @@
+#include <cstring>
 #include <atomic>
 // nn::time from the host clock. Layouts: PosixTime is s64 seconds; CalendarTime is
 // {s16 year; s8 month, day, hour, minute, second; pad}; CalendarAdditionalInfo is

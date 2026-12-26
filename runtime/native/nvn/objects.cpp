@@ -3,6 +3,7 @@
 // Objects created from a builder keep a copy of the builder bytes at their start, so the SDK
 // driver's builder getters double as object getters; host state follows the copy.
 
+#include <cstring>
 #include <vector>
 
 #include "../../native.h"

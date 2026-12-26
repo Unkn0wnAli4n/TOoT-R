@@ -1,3 +1,4 @@
+#include <chrono>
 #include <shared_mutex>
 #include "../graphics_settings.h"
 // NVN textures: the object keeps the texture builder bytes (so builder getters serve as texture

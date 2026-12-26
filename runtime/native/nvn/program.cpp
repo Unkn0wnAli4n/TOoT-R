@@ -1,6 +1,7 @@
 // Shader programs keep the GPU code and control metadata; pipelines compile them
 // with the textures, constant buffers and render state bound at each draw.
 #include "texture.h"
+#include <cstdlib>
 #include <mutex>
 #include <deque>
 #include <algorithm>

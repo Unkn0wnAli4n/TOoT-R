@@ -1,3 +1,5 @@
+#include <cstring>
+#include <tuple>
 #include <shared_mutex>
 #include "../graphics_settings.h"
 #include <set>

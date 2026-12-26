@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include <algorithm>
 // The renderer's side of the vendored upscalers (third_party/longshot-upscale: the temporal chain, NVIDIA DLSS,
 // AMD FSR 3.1 and its frame interpolation; GPL-3.0-or-later, see its PROVENANCE.md). Those files are built unchanged;

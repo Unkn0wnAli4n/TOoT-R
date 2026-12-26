@@ -4,6 +4,7 @@
 // the work submitted before it has completed, which the queue guarantees by finishing submissions
 // before returning from nvnQueueFlush/Finish and FenceSync.
 
+#include <cstdlib>
 #include <cstring>
 #include <atomic>
 #ifdef __linux__

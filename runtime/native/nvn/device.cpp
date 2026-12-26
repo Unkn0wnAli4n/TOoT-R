@@ -1,5 +1,6 @@
 // Native NVN device: creating a device brings up the Vulkan device and the game window.
 
+#include <cstdlib>
 #include <atomic>
 #include <chrono>
 #include "../../native.h"
