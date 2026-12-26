@@ -95,6 +95,26 @@ bool DataSetBool(u32 hash, bool value) {
     }
     return false;
 }
+// An Int written in place (development, OOT_TOOLS_ASK's "int"): the Ints' box is at GameDataMgr+0xc8 (count +8, entries +16,
+// (hash, index) table +24, its size +36), 40-byte entries, the value at +0x1c.
+bool DataSetInt(u32 hash, s32 value) {
+    const u64 mgr = Singleton(GameDataSlot);
+    if (!Readable(mgr)) return false;
+    const u64 box = mgr + 0xc8, entries = Load<u64>(box + 16), table = Load<u64>(box + 24); const u32 count = Load<u32>(box + 8), size = Load<u32>(box + 36);
+    if (!Readable(entries) || !Readable(table) || !size) return false;
+    for (u32 probe = 0, slot = hash % size; probe < size; ++probe, slot = (slot + 1) % size) {
+        const u32 key = Load<u32>(table + slot * 8ull);
+        if (!key) return false;
+        if (key != hash) continue;
+        const u32 index = Load<u32>(table + slot * 8ull + 4);
+        if (index >= count) return false;
+        const u64 at = entries + index * 40ull + 0x1c;
+        RT_LOG("tools: int flag %#x: %d -> %d", hash, Load<s32>(at), value);
+        Store<s32>(at, value);
+        return true;
+    }
+    return false;
+}
 constexpr u32 IsChildhood = 0xcea220d3u, CurrentBanc = 0x1d6189dau, IsLoadingBanc = 0xef2b60c2u, MapIconsOff = 0x9a4dd779u;
 
 // Every place the tools use is in this game version (rt::AddressOf): one missing, and none of them runs - a half of a
@@ -445,6 +465,7 @@ void Update(Cpu* c, u64 actor, u64 components) {
                     if (w == "teleport") Push(DoTeleport, a); else if (w == "time") Push(DoTime, a); else if (w == "age") Push(DoAge);
                     else if (w == "item") Push(DoItem, a, b); else if (w == "mark") Push(DoMark); else if (w == "return") Push(DoReturn);
                     else if (w == "flight") flight = a; else if (w == "camera") free_camera = a;
+                    else if (w == "wlevel") { if (!DataSetInt(0xbeb09982u, a)) RT_LOG("tools: the water level flag was not found"); } // (WaterTemple_Room00_WaterLevel)
                 }
             } else at = std::strlen(script);
         }
