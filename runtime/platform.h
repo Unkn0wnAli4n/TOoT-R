@@ -6,6 +6,7 @@
 //   munmap(addr, len)            release a whole mmap'd range
 // Shared (file-backed) mappings are not provided; kernel.cpp handles their one use separately.
 #pragma once
+#include <atomic>
 #include <string>
 #include <utility>
 #include <vector>
@@ -66,6 +67,8 @@ inline void EnsureCommitted(const void*, size_t) {}
 const std::string& DataDir();
 // Names the calling thread (debuggers, profilers, crash reports).
 void SetThreadName(const char* name);
+// A number tests may change while the game runs (knobs.cpp, OOT_KNOBS=<file>); `value` until they do. Ask once, keep the reference.
+std::atomic<long>& Knob(const char* name, long value);
 #ifdef _WIN32
 // The calling thread's id, and a thread's priority from a Unix nice value (0-1: normal; 2-6: below normal; 7 or more:
 // lowest). True when it was set.

@@ -1047,7 +1047,7 @@ std::mutex lock;
 std::condition_variable woken;
 thread_local uint32_t note = 0;
 thread_local bool noted = false;
-bool On() { static const bool on = Switch("OOT_JOB_WAIT", false); return on; }
+bool On() { static std::atomic<long>& on = rt::Knob("job_wait", Switch("OOT_JOB_WAIT", false)); return on.load(std::memory_order_relaxed) != 0; }
 void Head() { if (On()) { note = moved.load(std::memory_order_seq_cst); noted = true; } }
 void HandedOut() {
     if (!On()) return;

@@ -43,6 +43,7 @@ KThread* CreateMainThread(u64 stack_top);
 KThread* CurrentKThread();
 void BindThread(KThread* t);
 void ExitCurrentThread();
+KThread* ThisGuestThread(); // (the calling thread's game thread, or null; safe in a signal handler)
 
 // Per-core execution (see kernel.cpp): the calling guest thread's core lock.
 void EnterCore();

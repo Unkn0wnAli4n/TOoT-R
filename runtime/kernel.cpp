@@ -120,10 +120,8 @@ bool Block(std::unique_lock<std::mutex>& lock, Waiter& w, Clock::time_point dead
     // through one costs a futex call on each side and ~50 us before the woken thread runs again, and the main thread
     // makes ~17 such waits a frame in a busy place. So a wait first watches for its wake-up for a short while without
     // the kernel's lock, and sleeps only if none came. OOT_WAIT_SPIN_US (0: sleep at once).
-    static const long spin_us = [] {
-        const char* e = std::getenv("OOT_WAIT_SPIN_US");
-        return e ? std::atol(e) : 0L;
-    }();
+    static std::atomic<long>& spin_knob = Knob("block_spin_us", std::getenv("OOT_WAIT_SPIN_US") ? std::atol(std::getenv("OOT_WAIT_SPIN_US")) : 0L);
+    const long spin_us = spin_knob.load(std::memory_order_relaxed);
     if (spin_us > 0 && !w.woken.load(std::memory_order_relaxed)) {
         lock.unlock();
         const auto until = std::min(deadline, Clock::now() + std::chrono::microseconds(spin_us));
@@ -233,8 +231,8 @@ void Rearbitrate(u64 addr) {
 // free without the kernel's lock: whoever sees it first takes it in the game's own code. At 40 the time those
 // threads stand in the lock call falls from 189 ms to 14 ms in every 100 ms. Off unless asked for: no gain while a frame waits for the renderer's executor.
 long LockSpinUs() {
-    static const long us = [] { const char* e = std::getenv("OOT_LOCK_SPIN_US"); return e ? std::atol(e) : 0L; }();
-    return us;
+    static std::atomic<long>& us = Knob("lock_spin_us", [] { const char* e = std::getenv("OOT_LOCK_SPIN_US"); return e ? std::atol(e) : 0L; }());
+    return us.load(std::memory_order_relaxed);
 }
 // Returns true when the mutex was released here (nobody was queued for it).
 bool FastUnlock(u64 addr) {
@@ -639,6 +637,7 @@ struct Region {
 std::vector<Region> memory_regions;
 
 } // namespace
+KThread* ThisGuestThread() { return current_thread; }
 
 // ---- threads -----------------------------------------------------------------------------------
 struct ThreadExit {};
@@ -916,7 +915,8 @@ u32 SvcWaitForAddressImpl(Cpu* c) {
     // OOT_WAIT_SPIN_US=<n>: a thread about to wait for a word to change watches it for that long first. The game's job
     // system hands work between its threads through such waits many times a frame, and a sleeping thread takes tens
     // of microseconds to come back; the word changing while it is watched is the same as the call arriving later.
-    {static const int spin_us = std::getenv("OOT_WAIT_SPIN_US") ? std::atoi(std::getenv("OOT_WAIT_SPIN_US")) : 0;
+    {static std::atomic<long>& spin_knob = Knob("wait_spin_us", std::getenv("OOT_WAIT_SPIN_US") ? std::atol(std::getenv("OOT_WAIT_SPIN_US")) : 0L);
+     const long spin_us = spin_knob.load(std::memory_order_relaxed);
      if (spin_us > 0 && type == 2 && timeout != 0) {
         const auto until = Clock::now() + std::chrono::microseconds(spin_us);
         const u32 expected = (u32)c->x[2];
@@ -1152,6 +1152,7 @@ void ReserveHeap() {
         // (no transparent huge pages: the renderer imports guest pages into the GPU (userptr on amdgpu), and a huge
         // page split or merged invalidates the imports, pinned again at the next submission)
         if (!std::getenv("OOT_THP")) madvise(reinterpret_cast<void*>(HeapBase), HeapReserve, MADV_NOHUGEPAGE);
+        else madvise(reinterpret_cast<void*>(HeapBase), HeapReserve, MADV_HUGEPAGE); // (shared memory gets huge pages only where asked for)
 #endif
         heap_reserved = true;
     }
@@ -1256,6 +1257,43 @@ void CreateKernelEvent(u32* writable, u32* readable) {
 void SignalKernelEvent(u32 handle) { SetEvent(handle, true); }
 void ClearKernelEvent(u32 handle) { SetEvent(handle, false); }
 
+#ifdef __linux__
+// (development, OOT_KNOBS: "collapse=1") The game's memory that is in use is gathered into 2 MiB pages now, in every
+// mapping of the heap and alias regions large enough to hold one: a test of what huge pages give, within one session.
+void CollapseGuestMemory() {
+    struct Range { u64 from, to; };
+    std::vector<Range> ranges;
+    if (FILE* f = std::fopen("/proc/self/maps", "r")) {
+        char line[512];
+        while (std::fgets(line, sizeof line, f)) {
+            unsigned long long a = 0, b = 0; char perms[8] = {};
+            if (std::sscanf(line, "%llx-%llx %7s", &a, &b, perms) != 3 || perms[0] != 'r') continue;
+            const bool guest = (a >= HeapBase && a < HeapBase + HeapReserve) || (a >= AliasBase && a < AliasBase + AliasSize);
+            if (guest) ranges.push_back({a, b});
+        }
+        std::fclose(f);
+    }
+    const u64 huge = 2ull << 20; u64 tried = 0, done = 0; std::map<int, u64> errors;
+    const auto t0 = Clock::now();
+    for (const Range& r : ranges) {
+        const u64 from = (r.from + huge - 1) & ~(huge - 1), to = r.to & ~(huge - 1);
+        if (to <= from) continue;
+        madvise(reinterpret_cast<void*>(from), to - from, MADV_HUGEPAGE);
+        for (u64 at = from; at < to; at += huge) {
+            unsigned char in_core[512]; // (only where the game's memory is in use: an untouched stretch stays untouched)
+            if (mincore(reinterpret_cast<void*>(at), huge, in_core) != 0) continue;
+            u32 present = 0; for (unsigned char v : in_core) present += v & 1;
+            if (present < 256) continue;
+            ++tried;
+            if (madvise(reinterpret_cast<void*>(at), huge, 25 /* MADV_COLLAPSE */) == 0) ++done; else ++errors[errno];
+        }
+    }
+    RT_LOG("huge pages: %zu mappings, %llu stretches of 2 MiB in use, %llu gathered, in %.2f s", ranges.size(), (unsigned long long)tried, (unsigned long long)done,
+           std::chrono::duration<double>(Clock::now() - t0).count());
+    for (auto& [e, n] : errors) RT_LOG("huge pages: %llu refused with %s", (unsigned long long)n, std::strerror(e));
+}
+#endif
+
 void InitializeKernel() {
 #if OOT_ANONYMOUS_MEMORY
     void* p = mmap(reinterpret_cast<void*>(AliasBase), AliasSize, PROT_NONE,
@@ -1269,11 +1307,18 @@ void InitializeKernel() {
     if (p != reinterpret_cast<void*>(AliasBase)) ReserveFailed("cannot reserve the alias region");
 #ifdef __linux__
     if (!std::getenv("OOT_THP")) madvise(reinterpret_cast<void*>(AliasBase), AliasSize, MADV_NOHUGEPAGE); // (as the heap's)
+    else madvise(reinterpret_cast<void*>(AliasBase), AliasSize, MADV_HUGEPAGE);
 #endif
     p = mmap(reinterpret_cast<void*>(StackBase), StackSize, PROT_NONE,
              MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE | MAP_NORESERVE, -1, 0);
     if (p != reinterpret_cast<void*>(StackBase)) ReserveFailed("cannot reserve the stack region");
     ReserveHeap();
+#ifdef __linux__
+    if (std::getenv("OOT_KNOBS")) std::thread([] {
+        std::atomic<long>& k = Knob("collapse", 0);
+        for (;;) { std::this_thread::sleep_for(std::chrono::milliseconds(200)); if (k.exchange(0)) CollapseGuestMemory(); }
+    }).detach();
+#endif
 }
 
 KThread* CreateMainThread(u64 stack_top) {

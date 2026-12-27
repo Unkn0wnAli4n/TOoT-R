@@ -2,7 +2,8 @@
 // 2 kHz) interrupts whichever thread is running; the handler records that thread and its call chain
 // (frame pointers: the runtime is built with them). Every 10 s the samples are written to
 // <data>/profile-<n>.txt: per thread name, the hottest leaf and caller chains as offsets in the
-// executable (addr2line -f -C -e tootr <offsets>).
+// executable (addr2line -f -C -e tootr <offsets>). OOT_PROFILE_GUEST=1: the raw file's lines for game threads also
+// hold the game's own call chain (L: the link register, G: return addresses from its frame records).
 #ifdef __linux__
 #include <dirent.h>
 #include <dlfcn.h>
@@ -27,14 +28,19 @@
 #include <vector>
 
 #include "platform.h"
+#include "kernel.h"
+#include "ops.h"
 #include "rt.h"
 
 extern std::atomic<int> profile_present_tid, profile_signal_tid;
 namespace rt {
 namespace {
 constexpr int Depth = 20;
-struct Sample { int tid; uintptr_t pc[Depth]; };
-constexpr size_t Capacity = 1 << 18;
+constexpr int GuestDepth = 40;
+struct Sample { int tid; u64 ns; uintptr_t pc[Depth]; uintptr_t guest[GuestDepth]; };
+bool timed = false; // (OOT_PROFILE_WALL=jobs: every sample with its time, one line each in profile-<n>.samples)
+bool guest_chains = false; // OOT_PROFILE_GUEST: a game thread's sample also holds the game's own call chain
+constexpr size_t Capacity = 1 << 20;
 Sample* ring = nullptr;
 std::atomic<size_t> head{0};
 uintptr_t base = 0, text_end = ~uintptr_t(0);
@@ -47,6 +53,27 @@ void OnProf(int, siginfo_t*, void* context) {
     s.tid = (int)syscall(SYS_gettid);
     const auto& g = static_cast<ucontext_t*>(context)->uc_mcontext.gregs;
     s.pc[0] = (uintptr_t)g[REG_RIP];
+    s.guest[0] = 0;
+    if (timed) { timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); s.ns = (u64)ts.tv_sec * 1000000000ull + (u64)ts.tv_nsec; }
+    if (guest_chains) {
+        // (the game code keeps AArch64 frame records on its own stack: [fp] the caller's record, [fp + 8] the return
+        // address. Only records between the stack pointer and the stack's top are read.)
+        const KThread* t = ThisGuestThread();
+        if (t && t->cpu) {
+            const uintptr_t sp = t->cpu->sp; uintptr_t fp = t->cpu->x[29];
+            const uintptr_t top = t->stack_top > sp && t->stack_top - sp < (64u << 20) ? t->stack_top : 0;
+            int d = 0;
+            s.guest[d++] = t->cpu->x[30] | 1; // (the link register: the caller only while this function made no call; marked)
+            while (top && d < GuestDepth && fp >= sp && fp + 16 <= top && !(fp & 7)) {
+                const uintptr_t* record = reinterpret_cast<const uintptr_t*>(fp);
+                if (!record[1]) break;
+                s.guest[d++] = record[1];
+                if (record[0] <= fp) break;
+                fp = record[0];
+            }
+            if (d < GuestDepth) s.guest[d] = 0;
+        }
+    }
     if (unwind) {
         void* frames[Depth + 8];
         const int n = backtrace(frames, Depth + 8);
@@ -105,6 +132,20 @@ void Writer() {
         };
         std::map<std::string, u64> per_thread;
         std::map<int, std::string> names;
+        if (timed) {
+            if (FILE* f = std::fopen((DataDir() + "/profile-" + std::to_string(n) + ".samples").c_str(), "w")) {
+                for (size_t i = 0; i < count; ++i) {
+                    const Sample& s = ring[i];
+                    auto it = names.find(s.tid);
+                    if (it == names.end()) it = names.emplace(s.tid, ThreadName(s.tid)).first;
+                    std::fprintf(f, "%llu %s", (unsigned long long)(s.ns / 1000), it->second.c_str());
+                    for (int d = 0; d < 4 && s.pc[d]; ++d) if (s.pc[d] >= base && s.pc[d] < text_end) std::fprintf(f, " %s", Off(s.pc[d]).c_str()); else if (d == 0) std::fprintf(f, " ext");
+                    for (int d = 0; d < GuestDepth && s.guest[d]; ++d) std::fprintf(f, " %c:%#lx", d == 0 ? 'L' : 'G', (unsigned long)(s.guest[d] & ~uintptr_t(1)));
+                    std::fputc('\n', f);
+                }
+                std::fclose(f);
+            }
+        }
         for (size_t i = 0; i < count; ++i) {
             const Sample& s = ring[i];
             auto it = names.find(s.tid);
@@ -114,6 +155,7 @@ void Writer() {
             for (int d = 0; d < Depth && s.pc[d]; ++d) if (s.pc[d] >= base && s.pc[d] < text_end) { ++owners[it->second][Off(s.pc[d])]; break; }
             { std::string raw = it->second; // (full chains, executable offsets only: inclusive time offline)
               for (int d = 0; d < Depth && s.pc[d]; ++d) if (s.pc[d] >= base && s.pc[d] < text_end) raw += " " + Off(s.pc[d]);
+              if (s.guest[0]) { for (int d = 0; d < GuestDepth && s.guest[d]; ++d) { char t[32]; std::snprintf(t, sizeof t, " %c:%#lx", d == 0 ? 'L' : 'G', (unsigned long)(s.guest[d] & ~uintptr_t(1))); raw += t; } }
               ++inclusive["raw"][raw]; }
             std::string chain;
             for (int d = 0; d < 6 && s.pc[d]; ++d) chain += " " + Off(s.pc[d]);
@@ -153,7 +195,8 @@ void Writer() {
 // OOT_PROFILE_WALL=<thread name>: that thread is sampled in wall-clock time instead (blocked time included:
 // waits show as their callers), from 20 s after the start (when the thread exists).
 void WallTimer(std::string name) {
-    raw_names = name.size() > 1 && name[0] == 'g' && std::isdigit((unsigned char)name[1]);
+    raw_names = name == "jobs" || (name.size() > 1 && name[0] == 'g' && std::isdigit((unsigned char)name[1]));
+    if (name == "jobs") timed = true;
     const char* delay = std::getenv("OOT_PROFILE_WALL_DELAY"); // (seconds before the thread is picked; default 20)
     std::this_thread::sleep_for(std::chrono::seconds(delay ? std::atoi(delay) : 20));
     int tid = 0;
@@ -177,6 +220,39 @@ void WallTimer(std::string name) {
         }
         return t;
     };
+    if (name == "jobs") { // (the busy game threads and the main thread, each in wall-clock time, every sample with its time.
+        // Only threads that used the processor in the last 2 s: a signal ends a wait early, and some of the game's idle threads fail on that)
+        const auto usage = [&] {
+            std::map<int, long> t;
+            const std::string dir = "/proc/" + std::to_string(getpid()) + "/task/";
+            if (DIR* d = opendir(dir.c_str())) {
+                while (dirent* e = readdir(d)) {
+                    const int id = std::atoi(e->d_name); if (!id) continue;
+                    const std::string n = ThreadName(id);
+                    if (!(n == "tootr" || (n.size() > 1 && n[0] == 'g' && std::isdigit((unsigned char)n[1])))) continue;
+                    if (FILE* f = std::fopen((dir + e->d_name + "/stat").c_str(), "r")) {
+                        char buf[512]; const size_t len = std::fread(buf, 1, sizeof buf - 1, f); buf[len] = 0; std::fclose(f);
+                        const char* p = std::strrchr(buf, ')'); long v[2]{};
+                        if (p) std::sscanf(p + 2, "%*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %ld %ld", &v[0], &v[1]);
+                        t[id] = v[0] + v[1];
+                    }
+                }
+                closedir(d);
+            }
+            return t;
+        };
+        const auto before = usage();
+        std::this_thread::sleep_for(std::chrono::seconds(2));
+        int made = 0;
+        for (auto& [id, t] : usage()) {
+            if (!before.count(id) || t - before.at(id) < 20) continue; // (10% of a core)
+            sigevent ev{}; ev.sigev_notify = SIGEV_THREAD_ID; ev.sigev_signo = SIGPROF; ev._sigev_un._tid = id;
+            timer_t timer; if (timer_create(CLOCK_MONOTONIC, &ev, &timer) != 0) continue;
+            itimerspec spec{{0, 500000}, {0, 500000}}; timer_settime(timer, 0, &spec, nullptr); ++made;
+        }
+        RT_LOG("profiler: sampling %d game threads in wall-clock time at 2 kHz each", made);
+        return;
+    }
     const bool named = name == "present" || name == "signal";
     if (named) { // (the thread presenting frames; the guest thread signalling CPU events)
         auto& t = name == "present" ? profile_present_tid : profile_signal_tid;
@@ -208,6 +284,8 @@ void StartProfiler() {
     action.sa_sigaction = OnProf;
     action.sa_flags = SA_SIGINFO | SA_RESTART;
     sigemptyset(&action.sa_mask);
+    guest_chains = std::getenv("OOT_PROFILE_GUEST") != nullptr;
+    if (guest_chains) raw_names = true; // (each game thread by its own name)
     if ((unwind = std::getenv("OOT_PROFILE_UNWIND") != nullptr)) { void* warm[4]; backtrace(warm, 4); } // (loads the unwinder now)
     sigaction(SIGPROF, &action, nullptr);
     std::thread(Writer).detach();
