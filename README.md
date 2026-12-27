@@ -97,6 +97,15 @@ Resolution, aspect ratio, upscaler, quality profile, detail, sound output and mo
 without leaving the game. Three settings need a restart, which the settings window offers with one
 button: the graphics card, the game's language and the button icons.
 
+### Shaders prepared before you play
+
+The first start translates the game's shader programs from your own game file and builds the
+graphics pipelines for the game's areas before the title screen, so areas do not stutter the first
+time you walk into them. It is done once and takes a few minutes (about two on an 8-core CPU), with
+a progress screen. You can skip it: the rest is then prepared in the background while you play.
+Later starts take seconds. The list covers the game's areas as a child and as an adult; what it does
+not know yet (some cutscenes, enemies and effects) is still built the first time it is seen.
+
 ### Controls
 
 - **Controllers:** any SDL gamepad, with rumble and **gyro aiming**, Nintendo or Xbox button layout,

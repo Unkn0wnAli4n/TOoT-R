@@ -992,14 +992,16 @@ bool ProgressWindow(const Progress& p) {
         ImGui::SetWindowFontScale(1.0f);
         ImGui::Dummy(ImVec2(0, 6 * scale));
         ImGui::PushTextWrapPos(ImGui::GetContentRegionAvail().x);
-        ImGui::TextDisabled("Building the graphics pipelines used in earlier sessions, so new areas load without stutter.");
+        ImGui::TextDisabled("%s", p.phase == 1 ? "First start, step 1 of 2: translating the game's shader programs for your graphics card. This is done once and can take a few minutes; later starts are quick."
+                                : p.phase == 2 ? "First start, step 2 of 2: building the graphics pipelines, so areas load without stutter the first time you enter them."
+                                : "Building the graphics pipelines used in earlier sessions, so new areas load without stutter.");
         ImGui::PopTextWrapPos();
         ImGui::Dummy(ImVec2(0, 20 * scale));
         const float fraction = p.total ? std::min(1.0f, (float)p.done / (float)p.total) : 0.0f;
         char percent[16]; std::snprintf(percent, sizeof percent, "%d%%", (int)(fraction * 100.0f));
         ImGui::ProgressBar(fraction, ImVec2(-FLT_MIN, 28 * scale), percent);
         ImGui::Dummy(ImVec2(0, 6 * scale));
-        ImGui::Text("%u / %u shaders", p.done, p.total);
+        ImGui::Text(p.phase == 1 ? "%u / %u shader programs" : "%u / %u shaders", p.done, p.total);
         char eta[48];
         if (p.eta < 0) std::snprintf(eta, sizeof eta, "estimating...");
         else if (p.eta < 1.5) std::snprintf(eta, sizeof eta, "almost done");
@@ -1011,7 +1013,8 @@ bool ProgressWindow(const Progress& p) {
         ImGui::Separator();
         ImGui::Dummy(ImVec2(0, 10 * scale));
         ImGui::PushTextWrapPos(ImGui::GetContentRegionAvail().x);
-        ImGui::TextDisabled("Press any key or button to skip. What is left is built while you play.");
+        ImGui::TextDisabled("%s", p.phase ? "Press any key or button to skip. What is left is then prepared in the background while you play, and the game may stutter in new areas until it is done."
+                                          : "Press any key or button to skip. What is left is built while you play.");
         ImGui::PopTextWrapPos();
         ImGui::Dummy(ImVec2(0, 8 * scale));
         const char* label = "Skip";

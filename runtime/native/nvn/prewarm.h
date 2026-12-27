@@ -13,7 +13,7 @@ namespace nvn {
 void PrewarmMain();
 
 // render.cpp
-bool PrewarmBuild(const plist::Record& record);  // creates one pipeline and enters it in the tables draws look in
+bool PrewarmBuild(const plist::Record& record, bool keep = true); // creates one pipeline and enters it in the tables draws look in (keep false: made and let go, for the driver's cache)
 u64 ShaderCacheBytes(u64 key);                   // size of the shader cache file of a key (what its translations take in memory)
 std::string ShaderCacheDir();
 u32 ShaderCacheVersionValue();

@@ -34,6 +34,7 @@
 #include "program.h"
 #include "texture.h"
 #include "shader_compiler.h"
+#include "shader_pack.h"
 #include "batch.h"
 #include "upscale.h"
 #include "upscale_bridge.h"
@@ -1004,13 +1005,10 @@ u32 DescribeTexture(void*,u32 handle){
 }
 // Which constant words a compiled variant depends on (0 value, 1 texture handle, 2 none):
 // buffer addresses and push constants change per draw without changing the code.
-u32 ClassifyConstant(void* context,u32 bank,u32 offset){
-    auto& stage=*static_cast<StageState*>(context);
+u32 ClassifyWord(bool compute,const std::vector<u8>& control,u32 bank,u32 offset){ // (the shader list's replay asks the same: PackTranslate)
     if(bank==2)return 1;
     if(bank==RootBank)return 2;
-    if(bank==0&&&stage==&(*tls_state).stages[5]){
-        if(offset>=4&&offset<0x10&&std::getenv("OOT_GRID_TRACE")){static std::map<u64,bool> seen;const u64 a=stage.shader?stage.shader->address:0;if(!seen[a]){seen[a]=true;RT_LOG("compute shader %#llx compiled with grid word +%#x = %u",(unsigned long long)a,offset,Cbuf(&stage,0,offset));}}
-        const auto& control=stage.shader?stage.shader->control:std::vector<u8>{};
+    if(bank==0&&compute){
         const auto count=[&](u32 at)->u32{return at<control.size()?control[at]:0;};
         const u32 push=(count(0xa9)*4+15)&~15u,buffers=16*(count(0xb1)+count(0xb2));
         const u32 handles=0x10+push+buffers;
@@ -1020,6 +1018,13 @@ u32 ClassifyConstant(void* context,u32 bank,u32 offset){
     }
     if(bank==0&&offset>=StorageTableBase&&offset<StorageTableEnd)return 2;
     return 0;
+}
+u32 ClassifyConstant(void* context,u32 bank,u32 offset){
+    auto& stage=*static_cast<StageState*>(context);
+    const bool compute=&stage==&(*tls_state).stages[5];
+    if(bank==0&&compute&&offset>=4&&offset<0x10&&std::getenv("OOT_GRID_TRACE")){static std::map<u64,bool> seen;const u64 a=stage.shader?stage.shader->address:0;if(!seen[a]){seen[a]=true;RT_LOG("compute shader %#llx compiled with grid word +%#x = %u",(unsigned long long)a,offset,Cbuf(&stage,0,offset));}}
+    static const std::vector<u8> none;
+    return ClassifyWord(compute,compute&&stage.shader?stage.shader->control:none,bank,offset);
 }
 bool ConstantPointerAvailable(void* context,u32 bank,u32 offset){
     auto& stage=*static_cast<StageState*>(context);
@@ -1180,9 +1185,9 @@ void PatchAddressTable(std::vector<u32>& spirv){
 void ShaderCacheStore(u64 key,const nvshader::Result& r){
     ShaderCacheWriter w;SerializeResult(w,r);
     char path[64];std::snprintf(path,sizeof path,"/%016llx.bin",(unsigned long long)key);
+    std::lock_guard lock{shader_cache_mutex}; // (the file too: the shader list's threads store beside the executor)
     if(FILE* f=std::fopen((ShaderCacheDirectory()+path).c_str(),"ab")){std::fwrite(w.bytes.data(),1,w.bytes.size(),f);std::fclose(f);}
-    std::lock_guard lock{shader_cache_mutex};
-    shader_cache_entries[key].push_back(r);
+    if(shader_cache_loaded.count(key))shader_cache_entries[key].push_back(r); // (not loaded yet: the first lookup reads the file)
 }
 // Textures a program binds but never reads: it only asks their size (the game has a vertex program that does this
 // with the very target it draws into, three sizes of it a frame, and each was copied whole for the draw to "sample").
@@ -1207,6 +1212,32 @@ std::vector<u8> SizeOnlyTextures(const nvshader::Result& compiled){
         for(const auto& [variable,b]:binding)if(b==res.binding&&loads.count(variable)&&!read.count(variable))result[r]=1;
         for(const auto& [variable,b]:binding)if(b==res.binding&&(read.count(variable)||!loads.count(variable)))result[r]=0;} // (another variable of the binding that is read, or one never loaded: not known)
     return result;
+}
+// OOT_SHADER_RECORD=<dir> (development): what each translation the game uses was asked with and read, appended to <dir>/records.bin,
+// with the program's bytes beside it (<hash>.code, <hash>.ctl) for tools/shader_pack.py to find in the game's files (shader_pack.h).
+void RecordTranslation(const ShaderCode& code,const nvshader::Request& r,const ShaderVariant& v,StageState& stage){
+    static const char* dir=std::getenv("OOT_SHADER_RECORD");if(!dir)return;
+    spack::Asked a{};a.binding_base=r.binding_base;std::memcpy(a.input_types,r.input_types.data(),32);std::memcpy(a.color_types,r.color_types.data(),8);
+    std::memcpy(a.previous_stores,r.previous_stores.data(),64);a.have_previous_stores=r.have_previous_stores;a.convert_depth=r.convert_depth;a.negate_y=r.negate_y;
+    a.force_early_depth=r.force_early_depth;a.dual_source=r.dual_source;a.mesh_fallback=r.mesh_fallback;a.mesh_fallback_task=r.mesh_fallback_task;a.previous_mesh=r.previous_mesh;
+    a.previous_points=r.previous_points;a.topology=r.topology;std::memcpy(&a.point_size,&r.point_size,4);std::memcpy(a.mesh_registers,r.mesh_registers.data(),12);
+    a.mesh_fallback_task_threads=r.mesh_fallback_task_threads;a.previous_per_primitive=r.previous_per_primitive;
+    std::vector<spack::Read> reads;
+    for(const auto& d:v.compiled.dependencies){spack::Read x{d.bank,d.offset,d.value,(u32)d.kind,d.indirect_offset,0,0};
+        if(d.kind==nvshader::DependencyKind::Texture){x.handle=Cbuf(&stage,d.bank,d.offset);x.answer=TextureType(nullptr,x.handle)|TextureFormat(nullptr,x.handle)<<16;}
+        reads.push_back(x);}
+    const u64 code_hash=spack::Hash(code.code.data(),code.code.size()),control_hash=spack::Hash(code.control.data(),code.control.size());
+    ShaderCacheWriter w;w.put(v.cache_key);w.put(v.identity);w.put(code.stage);w.put(code_hash);w.put((u32)code.code.size());w.put(control_hash);w.put((u32)code.control.size());w.put(a);w.vec(reads);
+    static std::mutex mutex;static std::unordered_set<u64> written,stored;
+    std::lock_guard lock{mutex};
+    if(!written.insert(spack::Hash(w.bytes.data(),w.bytes.size())).second)return;
+    const std::string base=dir;
+    const auto keep=[&](u64 hash,const char* ext,const std::vector<u8>& bytes){if(!stored.insert(hash).second)return;
+        char name[40];std::snprintf(name,sizeof name,"/%016llx.%s",(unsigned long long)hash,ext);
+        std::error_code ec;if(std::filesystem::exists(base+name,ec))return;
+        if(FILE* f=std::fopen((base+name).c_str(),"wb")){std::fwrite(bytes.data(),1,bytes.size(),f);std::fclose(f);}};
+    keep(code_hash,"code",code.code);keep(control_hash,"ctl",code.control);
+    if(FILE* f=std::fopen((base+"/records.bin").c_str(),"ab")){const u32 size=(u32)w.bytes.size();std::fwrite(&size,4,1,f);std::fwrite(w.bytes.data(),1,size,f);std::fclose(f);}
 }
 ShaderVariant& CompileShader(const ShaderCode& code, u32 binding_base, const ShaderVariant* previous) {
     auto& stage = (*tls_state).stages[ShaderPublicStage[code.stage]];
@@ -1295,6 +1326,7 @@ ShaderVariant& CompileShader(const ShaderCode& code, u32 binding_base, const Sha
             RT_LOG("shader %#llx stage %u: using override %s (%zu words)",(unsigned long long)code.address,code.stage,path,words.size());variant->compiled.spirv=std::move(words);}
     }
     variant->cache_key=cache_key;variant->identity=ShaderIdentity(variant->compiled,code.stage);
+    if(cache_key)RecordTranslation(code,request,*variant,stage);
     if(variant->compiled.global_loads||variant->compiled.global_stores)PatchAddressTable(variant->compiled.spirv);
     VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO}; info.codeSize=variant->compiled.spirv.size()*4;info.pCode=variant->compiled.spirv.data();
     {const auto module_t0=std::chrono::steady_clock::now();VK_CHECK(vkCreateShaderModule(Vk().device,&info,nullptr,&variant->module));hitch.module+=std::chrono::duration<double>(std::chrono::steady_clock::now()-module_t0).count();}
@@ -3392,7 +3424,7 @@ std::vector<std::unique_ptr<Pipeline>> compute_orphans;
 // Creates the pipeline of a pipeline list record without the guest (a prewarm thread) and enters it in the tables the executor's draws and
 // dispatches look in. False when it could not be made (its translation is gone from the shader cache, the driver refused it, a large AMD
 // compute program that is not in the driver's cache: that takes minutes and is left to the moment the game needs it).
-bool PrewarmPipeline(const plist::Record& rec){
+bool PrewarmPipeline(const plist::Record& rec,bool keep=true){
     auto& vk=Vk();
     const bool compute=rec.kind==plist::Kind::Compute;
     PipelineDesc desc{};
@@ -3451,6 +3483,7 @@ bool PrewarmPipeline(const plist::Record& rec){
     }
     const auto discard=[&](VkPipeline p){if(p)vkDestroyPipeline(vk.device,p,nullptr);vkDestroyPipelineLayout(vk.device,pipeline->layout,nullptr);vkDestroyDescriptorSetLayout(vk.device,pipeline->descriptors,nullptr);};
     if(!created){discard(VK_NULL_HANDLE);return false;}
+    if(!keep){discard(created);return true;} // (made once for the driver's cache: the game's own make of it is then quick)
     pipeline->pipeline.store(created,std::memory_order_release);
     std::lock_guard tables{pipeline_tables_mutex};
     const bool placed=compute?compute_pipelines.try_emplace(identities[0],std::move(pipeline)).second:pipelines.try_emplace(key,std::move(pipeline)).second;
@@ -5072,7 +5105,83 @@ u64 ShaderCacheBytes(u64 key){
 }
 std::string ShaderCacheDir(){return ShaderCacheDirectory();}
 u32 ShaderCacheVersionValue(){return ShaderCacheVersion;}
-bool PrewarmBuild(const plist::Record& record){return PrewarmPipeline(record);}
+bool PrewarmBuild(const plist::Record& record,bool keep){return PrewarmPipeline(record,keep);}
+// ---- the shader list: a translation made without the game (shader_pack.h) ------------------------------------------------------
+// The translator's questions are answered from what the recorded translation read: constants by their value, texture handles by
+// the word read then and what its texture was, buffer pointers by tokens that answer "mapped" as recorded. A translation that
+// then reads anything else than the recorded one did is not it, and is dropped.
+namespace {
+struct PackReplay{
+    std::unordered_map<u64,u32> words;                         // bank << 32 | offset -> the word
+    std::vector<u32> mapped;                                   // pointer slot -> mapped
+    std::map<std::pair<u32,u32>,u32> indirect;                 // (slot, indirect offset) -> mapped
+    std::unordered_map<u32,std::pair<u32,u32>> textures;       // texture id -> (described, type | format << 16)
+    bool compute=false;const std::vector<u8>* control=nullptr;
+};
+constexpr u32 PackPointer=0x40000000u,PackIndirect=0x50000000u,PackTokenMask=0xf0000000u;
+bool SameReads(const std::vector<nvshader::Dependency>& a,const std::vector<spack::Read>& b){
+    if(a.size()!=b.size())return false;
+    for(size_t i=0;i<a.size();++i)if(a[i].bank!=b[i].bank||a[i].offset!=b[i].offset||a[i].value!=b[i].value||(u32)a[i].kind!=b[i].kind||a[i].indirect_offset!=b[i].indirect)return false;
+    return true;
+}
+// A key's translations straight from its file (not through the executor's in-memory lists: the preparation looks at thousands).
+std::vector<nvshader::Result> ReadCacheFile(u64 key){
+    std::vector<nvshader::Result> list;
+    char path[64];std::snprintf(path,sizeof path,"/%016llx.bin",(unsigned long long)key);
+    std::lock_guard lock{shader_cache_mutex};
+    if(FILE* f=std::fopen((ShaderCacheDirectory()+path).c_str(),"rb")){
+        std::vector<u8> data;u8 buf[65536];size_t n;while((n=std::fread(buf,1,sizeof buf,f))>0)data.insert(data.end(),buf,buf+n);std::fclose(f);
+        ShaderCacheReader rd{data.data(),data.data()+data.size()};
+        while(rd.p<rd.end){nvshader::Result r;if(!DeserializeResult(rd,r))break;list.push_back(std::move(r));}
+    }
+    return list;
+}
+}
+bool PackTranslate(const spack::Translation& t,u32 stage,const std::vector<u8>& code_bytes,const std::vector<u8>& control,u64& key,u64& identity){
+    auto& vk=Vk();const auto& a=t.asked;
+    if(stage>7)return false;
+    if((stage==6||stage==7||a.previous_mesh)&&(a.mesh_fallback!=0)!=vk.mesh_fallback)return false; // (recorded on a GPU that draws mesh programs the other way)
+    ShaderCode code;code.stage=stage;code.code=code_bytes;code.control=control;
+    nvshader::Request r;r.stage=stage;r.binding_base=a.binding_base;r.code=&code.code;r.control=&code.control;
+    std::memcpy(r.input_types.data(),a.input_types,32);std::memcpy(r.color_types.data(),a.color_types,8);std::memcpy(r.previous_stores.data(),a.previous_stores,64);
+    r.have_previous_stores=a.have_previous_stores;r.convert_depth=a.convert_depth;r.negate_y=a.negate_y;r.force_early_depth=a.force_early_depth;r.dual_source=a.dual_source;
+    r.mesh_fallback=a.mesh_fallback;r.mesh_fallback_task=a.mesh_fallback_task;r.previous_mesh=a.previous_mesh;r.previous_points=a.previous_points;
+    r.topology=a.topology;std::memcpy(&r.point_size,&a.point_size,4);std::memcpy(r.mesh_registers.data(),a.mesh_registers,12);
+    r.mesh_fallback_task_threads=a.mesh_fallback_task_threads;r.previous_per_primitive=a.previous_per_primitive;
+    // (this machine's part, as CompileShader fills it)
+    r.global_address_table=AddressTablePlaceholder;r.storage_alignment=vk.properties.limits.minStorageBufferOffsetAlignment;
+    r.buffer_float32_atomic_add=vk.buffer_float32_atomic_add;r.vendor_id=vk.properties.vendorID;
+    if(vk.subgroup_max>32&&stage<sizeof ShaderVkStage/sizeof *ShaderVkStage&&!(vk.pin_stages&ShaderVkStage[stage])&&!(stage==5&&vk.pin_subgroup))r.unpinned_lanes=vk.subgroup_max;
+    key=ShaderCacheKey(code,r);
+    for(const auto& cached:ReadCacheFile(key))if(SameReads(cached.dependencies,t.reads)){identity=ShaderIdentity(cached,stage);return true;} // (an earlier start, or play, made it)
+    PackReplay ctx;ctx.compute=stage==5;ctx.control=&code.control;
+    std::unordered_map<u64,u32> slots;
+    for(const auto& x:t.reads){const u64 at=(u64)x.bank<<32|x.offset;
+        if(x.kind==(u32)nvshader::DependencyKind::Value)ctx.words[at]=x.value;
+        else if(x.kind==(u32)nvshader::DependencyKind::Texture){ctx.words[at]=x.handle;ctx.textures[x.handle&0xfffff]={x.value,x.answer};}
+        else{auto [it,fresh]=slots.try_emplace(at,(u32)ctx.mapped.size());if(fresh)ctx.mapped.push_back(0);
+            if(x.kind==(u32)nvshader::DependencyKind::Mapped)ctx.mapped[it->second]=x.value;else ctx.indirect[{it->second,x.indirect}]=x.value;}}
+    for(const auto& [at,slot]:slots){if(!ctx.words.count(at))ctx.words[at]=0;if(!ctx.words.count(at+4))ctx.words[at+4]=PackPointer|slot;} // (the pointer's two words: a token)
+    r.context=&ctx;
+    r.read_constant=[](void* c,u32 bank,u32 offset)->u32{auto& x=*static_cast<PackReplay*>(c);const auto it=x.words.find((u64)bank<<32|offset);return it==x.words.end()?0u:it->second;};
+    r.mapped_address=[](void* c,u64 address)->bool{auto& x=*static_cast<PackReplay*>(c);const u32 hi=(u32)(address>>32),slot=hi&~PackTokenMask;
+        if((hi&PackTokenMask)==PackPointer&&(u32)address==0)return slot<x.mapped.size()&&x.mapped[slot];
+        if((hi&PackTokenMask)==PackIndirect){const auto it=x.indirect.find({slot,(u32)address});return it!=x.indirect.end()&&it->second;}
+        return false;};
+    r.read_pointer=[](void*,u64 address)->u64{const u32 hi=(u32)(address>>32);return (hi&PackTokenMask)==PackPointer?(u64)(PackIndirect|(hi&~PackTokenMask))<<32|(u32)address:0;};
+    r.constant_pointer_available=[](void*,u32,u32){return true;};
+    r.texture_type=[](void* c,u32 handle)->u32{auto& x=*static_cast<PackReplay*>(c);const auto it=x.textures.find(handle&0xfffff);return it==x.textures.end()?2u:it->second.second&0xffff;};
+    r.texture_format=[](void* c,u32 handle)->u32{auto& x=*static_cast<PackReplay*>(c);const auto it=x.textures.find(handle&0xfffff);return it==x.textures.end()?37u:it->second.second>>16;};
+    r.classify_constant=[](void* c,u32 bank,u32 offset)->u32{auto& x=*static_cast<PackReplay*>(c);return ClassifyWord(x.compute,*x.control,bank,offset);};
+    r.describe_texture=[](void* c,u32 handle)->u32{auto& x=*static_cast<PackReplay*>(c);const auto it=x.textures.find(handle&0xfffff);return it==x.textures.end()?~0u:it->second.first;};
+    nvshader::Result result;
+    try{result=nvshader::Compile(r);}catch(const std::exception&){return false;}
+    if(!SameReads(result.dependencies,t.reads))return false;
+    identity=ShaderIdentity(result,stage);
+    if(key==t.key&&identity!=t.identity)return false; // (the same machine settings as the recording's, and not the recorded translation)
+    ShaderCacheStore(key,result);
+    return true;
+}
 void ReportCompileTime() {
     static u64 total_hits=0;if(const u32 hits=TakePrewarmHits()){total_hits+=hits;RT_LOG("prewarmed pipelines first used: %u since the last report (%llu this run)",hits,(unsigned long long)total_hits);}
     if(compile_time.created||compile_time.translate>0||compile_time.cached)RT_LOG("compile time: %.0f ms shader translation (%u variants from the disk cache), %.0f ms for %u graphics pipelines",

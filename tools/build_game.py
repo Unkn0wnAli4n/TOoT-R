@@ -272,6 +272,12 @@ def extract(nup, tools, data):
         if os.path.exists(target):
             os.remove(target)
         log("game code: this version's SDK is not the tested one: its graphics functions are mapped when the game first starts")
+    # The shader list of this game version (tools/shader_pack.py): the game's first start prepares its shaders from it.
+    pack, target = os.path.join(ROOT, "data", version or "", "shader_pack.bin"), os.path.join(data, "shader_pack.bin")
+    if version and os.path.exists(pack):
+        shutil.copyfile(pack, target)
+    elif os.path.exists(target):
+        os.remove(target)
 
 
 def object_key(pgo=""):
