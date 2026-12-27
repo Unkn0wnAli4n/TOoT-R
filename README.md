@@ -217,6 +217,17 @@ out different. If an update fails to build, the installed version keeps running.
 - `python3 ~/.local/share/tootr/source/installer/launcher.py update` updates by hand.
 - `launcher.py set-game` points the install at a different copy of the game.
 
+### Uninstalling
+
+- **Windows:** *Settings → Apps → Installed apps → TOoT:R → Uninstall*.
+- **Linux:** `tootr --uninstall`, or right-click TOoT:R in the application menu and choose
+  *Uninstall TOoT:R*.
+
+It asks first, and whether to keep your saves and screenshots. The installation, its caches and its
+shortcuts are removed; your copy of the game is never touched. An installation made before this was
+added gets the entry the next time the game is started. On Windows the build tools (MSYS2) are a
+separate program and stay until you remove them yourself.
+
 ## Troubleshooting
 
 Every run writes a log to `logs/tootr.log` in the install folder. The three runs before it are kept

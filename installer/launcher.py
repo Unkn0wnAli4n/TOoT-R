@@ -8,6 +8,9 @@
     launcher.py update [--force]                       only update
     launcher.py set-game [PATH]                        another copy of the game for this installation (asks when no
                                                        path is given; "tootr --game [PATH]" does the same, then plays)
+    launcher.py uninstall [--yes] [--keep-saves|--delete-saves]
+                                                       removes the installation and its shortcuts ("tootr --uninstall"
+                                                       does the same); asks first, and whether to keep the saves
 
 Layout under the install directory (by default ~/.local/share/tootr, or %LOCALAPPDATA%\\tootr; the
 launcher finds the one it was installed into, OOT_RECOMP_HOME overrides):
@@ -539,8 +542,160 @@ def write_shortcuts(source):
         icon = os.path.join(source, "installer", "tootr.png")
         f.write("[Desktop Entry]\nType=Application\nName=TOoT:R\n"
                 "Comment=Native PC port built from your own copy of the game\n"
-                f"Exec={launcher}\nIcon={icon}\nTerminal=false\nCategories=Game;\n")
+                f"Exec={launcher}\nIcon={icon}\nTerminal=false\nCategories=Game;\nActions=Uninstall;\n\n"
+                f"[Desktop Action Uninstall]\nName=Uninstall TOoT:R\nExec={launcher} --uninstall\n")
     say(f"installed the launcher: {launcher} (and an application menu entry)")
+
+
+# ---- uninstall -----------------------------------------------------------------------------------
+UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\TOoT-R"
+KEPT = ("save", "screenshots")  # what "keep my saves" leaves in the install folder
+
+
+def desktop_entry():
+    apps = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share"), "applications")
+    return os.path.join(apps, "tootr.desktop")
+
+
+def register_uninstall():
+    """Windows: the installation listed under Settings > Apps > Installed apps, with Uninstall. Linux: the menu entry's
+    Uninstall action, for an installation made before there was one."""
+    try:
+        if WINDOWS:
+            import winreg
+            command = '"%s" "%s" uninstall' % (sys.executable, os.path.join(SOURCE, "installer", "launcher.py"))
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY) as key:
+                for name, value in (("DisplayName", "TOoT:R"), ("UninstallString", command), ("InstallLocation", ROOT),
+                                    ("DisplayIcon", os.path.join(SOURCE, "installer", "tootr.ico")), ("Publisher", "TOoT:R")):
+                    winreg.SetValueEx(key, name, 0, winreg.REG_SZ, value)
+                for name in ("NoModify", "NoRepair"):
+                    winreg.SetValueEx(key, name, 0, winreg.REG_DWORD, 1)
+        else:
+            entry = desktop_entry()
+            if os.path.exists(entry):
+                with open(entry) as f:
+                    if "Uninstall" not in f.read():
+                        write_shortcuts(SOURCE)
+    except Exception:
+        pass
+
+
+def ask(question):
+    """Yes or no from the player: a dialog where there is no terminal. None when there is no way to ask."""
+    try:
+        if WINDOWS:
+            import ctypes
+            return ctypes.windll.user32.MessageBoxW(None, question, "TOoT:R", 0x4 | 0x20 | 0x10000) == 6
+        if sys.stdin and sys.stdin.isatty():
+            return input(question + " [y/N] ").strip().lower() in ("y", "yes")
+        if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+            for cmd in (["zenity", "--question", "--title", "TOoT:R", "--no-wrap", "--text", question], ["kdialog", "--title", "TOoT:R", "--yesno", question]):
+                if shutil.which(cmd[0]):
+                    return subprocess.run(cmd).returncode == 0
+    except Exception:
+        pass
+    return None
+
+
+def remove_path(path):
+    """A file, a link (never what it points at: the game file is the player's own) or a folder. True when it is gone."""
+    def writable(function, target, _):
+        os.chmod(target, 0o700)
+        function(target)
+    try:
+        if os.path.islink(path) or os.path.isfile(path):
+            os.remove(path)
+        elif os.path.isdir(path):
+            shutil.rmtree(path, onerror=writable)
+    except OSError:
+        pass
+    return not os.path.lexists(path)
+
+
+def windows_folder(csidl):
+    import ctypes
+    buffer = ctypes.create_unicode_buffer(260)
+    ctypes.windll.shell32.SHGetFolderPathW(None, csidl, None, 0, buffer)
+    return buffer.value
+
+
+def cmd_uninstall(args):
+    home = os.path.realpath(os.path.expanduser("~"))
+    root = os.path.realpath(ROOT)
+    # (only a folder that is an installation: the game is built into it, never into a folder that holds other things)
+    ours = os.path.exists(CONFIG) and (os.path.isdir(SOURCE) or os.path.isdir(APP))
+    if not ours or root in (home, os.path.dirname(home), os.path.abspath(os.sep)) or home.startswith(root + os.sep):
+        say("no installation found in " + ROOT)
+        return 1
+    yes = "--yes" in args
+    if not yes:
+        answer = ask("Uninstall TOoT:R from " + private(ROOT) + "?\n\nYour copy of the game is not touched.")
+        if answer is None:
+            say("nothing to ask with here: run 'tootr --uninstall' in a terminal, or add --yes")
+            return 1
+        if not answer:
+            say("not uninstalled")
+            return 1
+    has_saves = any(os.path.isdir(os.path.join(ROOT, name)) and os.listdir(os.path.join(ROOT, name)) for name in KEPT)
+    keep = has_saves and "--delete-saves" not in args
+    if keep and not yes and "--keep-saves" not in args:
+        keep = ask("Keep your save files and screenshots?\n\nThey stay in " + private(ROOT) + ", and a later installation into the same folder uses them again.") is not False
+    try:
+        os.chdir(os.path.dirname(root))  # (a folder in use as the working directory cannot be removed on Windows)
+    except OSError:
+        pass
+    left = []
+    # The shortcuts.
+    if WINDOWS:
+        try:
+            for csidl in (0x02, 0x10):  # (Start menu programs, the desktop)
+                remove_path(os.path.join(windows_folder(csidl), "TOoT-R.lnk"))
+            import winreg
+            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY)
+        except Exception:
+            pass
+    else:
+        launcher = os.path.join(os.path.expanduser("~"), ".local", "bin", "tootr")
+        try:  # (only the launcher of this installation)
+            with open(launcher) as f:
+                mine = ROOT in f.read()
+        except OSError:
+            mine = False
+        if mine:
+            remove_path(launcher)
+            remove_path(desktop_entry())
+    # The installation.
+    for name in sorted(os.listdir(ROOT)):
+        if keep and name in KEPT:
+            continue
+        if not remove_path(os.path.join(ROOT, name)):
+            left.append(name)
+    if not keep and not left:
+        try:
+            os.rmdir(ROOT)
+        except OSError:
+            pass
+    if left:
+        say("could not remove: " + ", ".join(left) + " (is the game still running?). Close it and uninstall again, or delete " + ROOT)
+    text = "TOoT:R is uninstalled." if not left else "TOoT:R is partly uninstalled: some files were in use."
+    if keep:
+        text += " Your saves and screenshots are kept in " + private(ROOT) + "."
+    if WINDOWS:
+        text += " The build tools (MSYS2, usually C:\\msys64) are a separate program: remove them under Settings > Apps if nothing else uses them."
+    print("[TOoT:R] " + text, flush=True)  # (not say(): that would make the logs folder again)
+    if not yes:
+        try:
+            if WINDOWS:
+                import ctypes
+                ctypes.windll.user32.MessageBoxW(None, text, "TOoT:R", 0x40 | 0x10000)
+            elif not (sys.stdin and sys.stdin.isatty()):
+                for cmd in (["zenity", "--info", "--title", "TOoT:R", "--no-wrap", "--text", text], ["kdialog", "--title", "TOoT:R", "--msgbox", text]):
+                    if shutil.which(cmd[0]):
+                        subprocess.run(cmd)
+                        break
+        except Exception:
+            pass
+    return 1 if left else 0
 
 
 def cmd_install(args):
@@ -601,6 +756,7 @@ def cmd_install(args):
     save_config(cfg)
     step("shortcuts")
     write_shortcuts(SOURCE)
+    register_uninstall()
     step("done")
     say("installed into " + ROOT + ". Start the game with: " + ("the Start menu or desktop shortcut" if WINDOWS else "tootr"))
 
@@ -660,7 +816,10 @@ def cmd_run(args):
         if cmd_set_game(path):
             return 1
         args = args[1 + len(path):]
+    if args and args[0] == "--uninstall":
+        return cmd_uninstall(args[1:])
     update()
+    register_uninstall()
     cfg = load_config()
     exefs_rebuild(cfg)
     cfg = load_config()
@@ -767,6 +926,8 @@ def main():
         update(force="--force" in args) or say("already up to date")
     elif cmd == "set-game":
         cmd_set_game(args)
+    elif cmd == "uninstall":
+        return cmd_uninstall(args)
     else:
         print(__doc__)
         return 2
