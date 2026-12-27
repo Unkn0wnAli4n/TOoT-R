@@ -1371,7 +1371,7 @@ WorkerPool& PipelineWorkers(){
     static WorkerPool pool{[]{const unsigned hw=std::thread::hardware_concurrency();
             return std::getenv("OOT_PIPELINE_THREADS")?(unsigned)std::max(1,std::atoi(std::getenv("OOT_PIPELINE_THREADS"))):std::max(2u,std::min(6u,hw/3));}(),
         []{const unsigned hw=std::thread::hardware_concurrency(),usual=std::max(2u,std::min(6u,hw/3));
-            return std::getenv("OOT_PIPELINE_SURGE")?(unsigned)std::max(0,std::atoi(std::getenv("OOT_PIPELINE_SURGE"))):(hw*3/4>usual+2?hw*3/4-2-usual:0u);}()};
+            return std::getenv("OOT_PIPELINE_SURGE")?(unsigned)std::max(0,std::atoi(std::getenv("OOT_PIPELINE_SURGE"))):(hw>8&&hw*3/4>usual+2?hw*3/4-2-usual:0u);}()}; // (none on four cores: two more compiling threads there doubled the frames over 33 ms while an area's pipelines were made)
     return pool;}
 std::mutex compile_time_mutex;
 std::atomic<u64> quick_wait_frame{0},quick_wait_us{0};
