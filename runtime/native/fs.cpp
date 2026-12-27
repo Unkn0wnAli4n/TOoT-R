@@ -135,6 +135,10 @@ struct NupRomFs {
         // opened, Contents below. An uncompressed package is read in place and loads faster.)
         if (compressed) RT_LOG("RomFS: %zu of the package's files are compressed (zstd): each is unpacked when the game opens it", compressed);
         RT_LOG("RomFS: %zu entries from %s", entries.size(), path.c_str());
+        // (a dump of the update alone starts and plays, with rooms, textures and plants missing where the update did not replace them)
+        if (std::none_of(pkgs.begin(), pkgs.end(), [](const Pkg& k) { return k.kind == 0 && k.romfs != 0xffffffffu; }))
+            RT_LOG("WARNING: this game file holds an update without the base game: parts of the game will be missing (rooms that do not draw, missing textures). "
+                   "Dump the game again with the base game and the update together and choose the new file.");
         base = entries;
         AddMods();
         Publish();
