@@ -17,6 +17,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <string>
@@ -418,6 +419,121 @@ FunctionPlan Discover(const Module& m, u64 start, u64 end) {
     return {start, end, {labels.begin(), labels.end()}};
 }
 
+
+// ---- the flags in a local ---------------------------------------------------------------------------------------------
+// A function keeps NZCV in a local of its own, so a compare's flags word that nothing reads is never built or stored. The
+// procedure call standard passes no flags into a function and none out of it. Code that does not follow it (a function
+// the range split in two, a compiler-outlined piece) is found here: a function that may read the flags before it writes
+// them ("in": its callers store theirs first), and a call whose flags are read after it returns (the caller stores and
+// reloads; a direct callee keeps its flags in the Cpu, as do the functions it ends in).
+struct FlagExit {
+    enum Call : u8 { None, Direct, Indirect } call = None;
+    enum Next : u8 { Leave, Local, Tail } next = Leave;
+    u64 callee = 0, target = 0;
+};
+struct BlockSum {
+    u64 label = 0;
+    bool use = false, def = false;
+    std::vector<FlagExit> exits;
+};
+struct FnSum {
+    u64 start = 0;
+    std::vector<BlockSum> blocks;
+};
+struct FlagInfo {
+    bool enabled = false;
+    std::unordered_set<u64> in, out;
+};
+
+bool ReadsFlags(IR::Opcode op) {
+    using Op = IR::Opcode;
+    return op == Op::A64GetCFlag || op == Op::A64GetNZCVRaw || op == Op::ConditionalSelect32 ||
+           op == Op::ConditionalSelect64 || op == Op::ConditionalSelectNZCV;
+}
+
+BlockSum Summarize(const Module& m, const IR::Block& block, u64 label, const std::unordered_set<u64>& labels, u64 start, u64 end) {
+    BlockSum b;
+    b.label = label;
+    bool has_set_pc = false;
+    for (const auto& inst : block.instructions) {
+        const auto op = inst.GetOpcode();
+        if (ReadsFlags(op) && !b.def) b.use = true;
+        if (op == IR::Opcode::A64SetNZCV || op == IR::Opcode::A64SetNZCVRaw) b.def = true;
+        if (op == IR::Opcode::A64SetPC) has_set_pc = true;
+    }
+    const auto pushed = PushedReturn(block);
+    const auto constant_pc = ConstantSetPC(block);
+    const auto next = [&](FlagExit e, u64 target) {
+        e.next = labels.count(target) ? FlagExit::Local : FlagExit::Tail;
+        e.target = target;
+        b.exits.push_back(e);
+    };
+    const auto leaf = [&](const Term::LeafTerminal& t) {
+        std::visit([&](const auto& x) {
+            using T = std::decay_t<decltype(x)>;
+            if constexpr (std::is_same_v<T, Term::LinkBlock> || std::is_same_v<T, Term::LinkBlockFast>) {
+                const u64 target = A64::LocationDescriptor{x.next}.PC();
+                if (pushed) next({FlagExit::Direct, FlagExit::Leave, target, 0}, *pushed);
+                else next({}, target);
+            } else if constexpr (std::is_same_v<T, Term::PopRSBHint>) {
+                if (pushed) next({}, *pushed);
+                else b.exits.push_back({});
+            } else if constexpr (std::is_same_v<T, Term::FastDispatchHint> || std::is_same_v<T, Term::ReturnToDispatch>) {
+                if (!has_set_pc) b.exits.push_back({});
+                else if (constant_pc && !pushed) next({}, *constant_pc);
+                else if (pushed) next({FlagExit::Indirect, FlagExit::Leave, 0, 0}, *pushed);
+                else {
+                    const u64 br_pc = A64::LocationDescriptor{block.EndLocation()}.PC() - 4;
+                    for (u64 t : FindJumpTable(m, br_pc, start, end))
+                        if (labels.count(t)) next({}, t);
+                    b.exits.push_back({});
+                }
+            } else {
+                b.exits.push_back({});
+            }
+        }, t);
+    };
+    bool reads_at_end = false;
+    std::visit([&](const auto& x) {
+        using T = std::decay_t<decltype(x)>;
+        if constexpr (std::is_same_v<T, Term::LeafTerminal>) leaf(x);
+        else if constexpr (std::is_same_v<T, Term::If>) { reads_at_end = true; leaf(x.then_); leaf(x.else_); }
+        else if constexpr (std::is_same_v<T, Term::CheckBit>) { leaf(x.then_); leaf(x.else_); }
+        else if constexpr (std::is_same_v<T, Term::CheckHalt>) leaf(x.else_);
+        else b.exits.push_back({});
+    }, block.GetTerminal());
+    if (reads_at_end && !b.def) b.use = true;
+    return b;
+}
+
+// Which blocks may read the flags they are entered with (by label).
+std::unordered_set<u64> FlagsLiveIn(const FnSum& f, const std::unordered_set<u64>& in) {
+    std::unordered_set<u64> live;
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (size_t i = f.blocks.size(); i-- > 0;) {
+            const BlockSum& b = f.blocks[i];
+            if (live.count(b.label)) continue;
+            bool l = b.use;
+            if (!l && !b.def) {
+                for (const FlagExit& e : b.exits) {
+                    if (e.call == FlagExit::Direct) l = l || in.count(e.callee);
+                    else if (e.call == FlagExit::Indirect) continue;
+                    else if (e.next == FlagExit::Local) l = l || live.count(e.target);
+                    else if (e.next == FlagExit::Tail) l = l || in.count(e.target);
+                }
+            }
+            if (l) { live.insert(b.label); changed = true; }
+        }
+    }
+    return live;
+}
+
+bool LiveAfterCall(const FlagExit& e, const std::unordered_set<u64>& live, const std::unordered_set<u64>& in) {
+    if (e.call == FlagExit::None) return false;
+    return e.next == FlagExit::Local ? live.count(e.target) != 0 : e.next == FlagExit::Tail && in.count(e.target) != 0;
+}
+
 const char* CType(IR::Type t) {
     switch (t) {
     case IR::Type::U1: return "bool";
@@ -434,8 +550,8 @@ const char* CType(IR::Type t) {
 
 class Emitter {
 public:
-    Emitter(const Module& m, std::ostream& os, std::set<std::string>& externs)
-        : m(m), os(os), externs(externs) {}
+    Emitter(const Module& m, std::ostream& os, std::set<std::string>& externs, const FlagInfo& fi)
+        : m(m), os(os), externs(externs), fi(fi) {}
 
     void Function(const FunctionPlan& plan) {
         labels = std::unordered_set<u64>(plan.labels.begin(), plan.labels.end());
@@ -443,11 +559,21 @@ public:
         os << "void " << FnName(m, plan.start) << "(RT_CPU_OWN c) {\n";
         os << "    u64 next_pc; bool check_bit = false; (void)next_pc; (void)check_bit;\n";
         uses_dispatch = false;
+        local_flags = fi.enabled && !fi.out.count(plan.start);
+        NZ = local_flags ? "nzcv" : "c->nzcv";
+        std::vector<std::unique_ptr<IR::Block>> blocks;
+        FnSum sum{plan.start, {}};
         for (u64 label : plan.labels) {
-            IR::Block block{A64::LocationDescriptor{label, {}}};
-            Lift(m, label, &labels, block);
-            Block(block, label);
+            blocks.push_back(std::make_unique<IR::Block>(A64::LocationDescriptor{label, {}}));
+            Lift(m, label, &labels, *blocks.back());
+            if (local_flags) sum.blocks.push_back(Summarize(m, *blocks.back(), label, labels, plan.start, plan.end));
         }
+        live.clear();
+        if (local_flags) {
+            live = FlagsLiveIn(sum, fi.in);
+            os << "    u32 nzcv = c->nzcv;\n";
+        }
+        for (size_t i = 0; i < blocks.size(); ++i) Block(*blocks[i], plan.labels[i]);
         if (uses_dispatch) {
             os << "local_dispatch:\n    switch (next_pc) {\n";
             for (u64 l : plan.labels) os << "    case 0x" << Hex(l) << "ULL: goto L_" << Hex(l) << ";\n";
@@ -456,7 +582,13 @@ public:
         os << "}\n\n";
     }
 
-    std::string Call(u64 target) {
+    // (around: the caller's flags are read after the call returns)
+    std::string Call(u64 target, bool around = false) {
+        if (local_flags && (around || fi.in.count(target)))
+            return "c->nzcv = nzcv; " + CallInner(target) + (around ? " nzcv = c->nzcv;" : "");
+        return CallInner(target);
+    }
+    std::string CallInner(u64 target) {
         if (m.setjmp_targets.count(target)) {
             // setjmp returns again when the guest longjmps: the runtime's native longjmp restores
             // the registers saved here and resumes this frame after the call.
@@ -482,6 +614,10 @@ private:
     const Module& m;
     std::ostream& os;
     std::set<std::string>& externs;
+    const FlagInfo& fi;
+    bool local_flags = false;
+    std::string NZ = "c->nzcv";
+    std::unordered_set<u64> live; // labels entered with flags that may be read
     std::unordered_set<u64> labels;
     const FunctionPlan* plan_ = nullptr;
     std::unordered_map<const IR::Inst*, std::string> names;
@@ -567,10 +703,10 @@ private:
         case Op::A64SetS: os << "    c->v[" << Arg(inst.GetArg(0)) << "] = op_GetS(" << Arg(inst.GetArg(1)) << ");\n"; return;
         case Op::A64SetD: os << "    c->v[" << Arg(inst.GetArg(0)) << "] = op_GetD(" << Arg(inst.GetArg(1)) << ");\n"; return;
         case Op::A64SetQ: os << "    c->v[" << Arg(inst.GetArg(0)) << "] = " << Arg(inst.GetArg(1)) << ";\n"; return;
-        case Op::A64GetCFlag: define("((c->nzcv >> 29) & 1) != 0"); return;
-        case Op::A64GetNZCVRaw: define("c->nzcv"); return;
-        case Op::A64SetNZCVRaw: os << "    c->nzcv = " << Arg(inst.GetArg(0)) << " & 0xf0000000u;\n"; return;
-        case Op::A64SetNZCV: os << "    c->nzcv = " << Arg(inst.GetArg(0)) << ";\n"; return;
+        case Op::A64GetCFlag: define("((" + NZ + " >> 29) & 1) != 0"); return;
+        case Op::A64GetNZCVRaw: define(NZ); return;
+        case Op::A64SetNZCVRaw: os << "    " << NZ << " = " << Arg(inst.GetArg(0)) << " & 0xf0000000u;\n"; return;
+        case Op::A64SetNZCV: os << "    " << NZ << " = " << Arg(inst.GetArg(0)) << ";\n"; return;
         case Op::A64GetFPCR: define("c->fpcr"); return;
         case Op::A64SetFPCR: os << "    rt_set_fpcr(c, " << Arg(inst.GetArg(0)) << ");\n"; return;
         case Op::A64GetFPSR: define("c->fpsr"); return;
@@ -595,7 +731,7 @@ private:
         case Op::A64GetDCZID: define("4u"); return;
         case Op::A64DataCacheOperationRaised: case Op::A64InstructionCacheOperationRaised: return;
         case Op::ConditionalSelect32: case Op::ConditionalSelect64: case Op::ConditionalSelectNZCV:
-            define("rt_cond(c->nzcv, " + Arg(inst.GetArg(0)) + ") ? " + Arg(inst.GetArg(1)) + " : " + Arg(inst.GetArg(2)));
+            define("rt_cond(" + NZ + ", " + Arg(inst.GetArg(0)) + ") ? " + Arg(inst.GetArg(1)) + " : " + Arg(inst.GetArg(2)));
             return;
         case Op::GetNZCVFromOp: case Op::GetCarryFromOp: case Op::GetOverflowFromOp: {
             const IR::Inst* parent = inst.GetArg(0).GetInstRecursive();
@@ -634,6 +770,10 @@ private:
         }
     }
 
+    bool LiveAfter(u64 ret) const {
+        return local_flags && (labels.count(ret) ? live.count(ret) != 0 : fi.in.count(ret) != 0);
+    }
+
     void Goto(u64 target) {
         if (labels.count(target)) {
             os << "goto L_" << Hex(target) << ";";
@@ -648,7 +788,7 @@ private:
             if constexpr (std::is_same_v<T, Term::LinkBlock> || std::is_same_v<T, Term::LinkBlockFast>) {
                 const u64 target = A64::LocationDescriptor{x.next}.PC();
                 if (pushed_return) {
-                    os << Emitter::Call(target) << " ";
+                    os << Emitter::Call(target, LiveAfter(*pushed_return)) << " ";
                     Goto(*pushed_return);
                 } else {
                     Goto(target);
@@ -663,7 +803,8 @@ private:
                 } else if (constant_pc && !pushed_return) {
                     Goto(*constant_pc);
                 } else if (pushed_return) {
-                    os << "rt_call(c, next_pc); ";
+                    if (LiveAfter(*pushed_return)) os << "c->nzcv = nzcv; rt_call(c, next_pc); nzcv = c->nzcv; ";
+                    else os << "rt_call(c, next_pc); ";
                     Goto(*pushed_return);
                 } else {
                     // Indirect jump: a local label (jump table) or a tail call, resolved by the
@@ -683,7 +824,7 @@ private:
             if constexpr (std::is_same_v<T, Term::LeafTerminal>) {
                 Leaf(x);
             } else if constexpr (std::is_same_v<T, Term::If>) {
-                os << "if (rt_cond(c->nzcv, " << static_cast<int>(x.if_) << ")) { ";
+                os << "if (rt_cond(" << NZ << ", " << static_cast<int>(x.if_) << ")) { ";
                 Leaf(x.then_);
                 os << " } else { ";
                 Leaf(x.else_);
@@ -734,6 +875,7 @@ int main(int argc, char** argv) {
     const std::string out_dir = argv[4];
     m.prefix = argv[5];
     size_t file_count = 256;
+    bool flags_in_cpu = false; // --flags cpu: NZCV in the Cpu, as before the flags local
     for (int i = 6; i + 1 < argc; i += 2) {
         const std::string opt = argv[i];
         std::ifstream f(argv[i + 1]);
@@ -750,6 +892,8 @@ int main(int argc, char** argv) {
         } else if (opt == "--entries") {
             u64 v;
             while (f >> std::hex >> v) m.extra_entries.insert(m.base + v);
+        } else if (opt == "--flags") {
+            flags_in_cpu = std::string(argv[i + 1]) == "cpu";
         } else if (opt == "--files") {
             file_count = std::stoul(argv[i + 1]);
         } else if (opt == "--text-size") {
@@ -799,6 +943,69 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "%zu functions\n", m.starts.size());
 
     (void)file_count;
+    FlagInfo fi;
+    fi.enabled = !flags_in_cpu;
+    if (fi.enabled) {
+        std::vector<FnSum> sums;
+        sums.reserve(m.starts.size());
+        for (size_t i = 0; i < m.starts.size(); ++i) {
+            const u64 start = m.starts[i];
+            const u64 end = i + 1 < m.starts.size() ? m.starts[i + 1] : m.base + (m.text_size ? m.text_size : m.image.size());
+            FnSum sum{start, {}};
+            std::jmp_buf escape;
+            if (setjmp(escape) == 0) {
+                g_assert_escape = &escape;
+                try {
+                    const auto plan = Discover(m, start, end);
+                    const std::unordered_set<u64> labels(plan.labels.begin(), plan.labels.end());
+                    for (u64 label : plan.labels) {
+                        IR::Block block{A64::LocationDescriptor{label, {}}};
+                        Lift(m, label, &labels, block);
+                        sum.blocks.push_back(Summarize(m, block, label, labels, start, end));
+                    }
+                } catch (const std::exception&) {
+                    sum.blocks.clear();
+                }
+            } else {
+                sum.blocks.clear();
+            }
+            g_assert_escape = nullptr;
+            sums.push_back(std::move(sum));
+        }
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (size_t i = sums.size(); i-- > 0;) {
+                const FnSum& f = sums[i];
+                if (fi.in.count(f.start) || f.blocks.empty()) continue;
+                if (FlagsLiveIn(f, fi.in).count(f.start)) { fi.in.insert(f.start); changed = true; }
+            }
+        }
+        std::unordered_map<u64, const FnSum*> by_start;
+        for (const FnSum& f : sums) by_start[f.start] = &f;
+        size_t sites = 0, indirect_sites = 0;
+        std::vector<u64> work;
+        for (const FnSum& f : sums) {
+            const auto live = FlagsLiveIn(f, fi.in);
+            for (const BlockSum& b : f.blocks)
+                for (const FlagExit& e : b.exits)
+                    if (LiveAfterCall(e, live, fi.in)) {
+                        ++sites;
+                        if (e.call == FlagExit::Indirect) ++indirect_sites;
+                        else if (fi.out.insert(e.callee).second) work.push_back(e.callee);
+                    }
+        }
+        while (!work.empty()) {
+            const u64 fn = work.back();
+            work.pop_back();
+            const auto it = by_start.find(fn);
+            if (it == by_start.end()) continue;
+            for (const BlockSum& b : it->second->blocks)
+                for (const FlagExit& e : b.exits)
+                    if (e.next == FlagExit::Tail && fi.out.insert(e.target).second) work.push_back(e.target);
+        }
+        std::fprintf(stderr, "flags: %zu functions read the caller's, %zu calls are read after (%zu indirect), %zu functions keep theirs in the Cpu\n",
+                     fi.in.size(), sites, indirect_sites, fi.out.size());
+    }
     std::ostringstream table;
     table << "#include \"ops.h\"\n";
     for (u64 s : m.starts) table << "void " << FnName(m, s) << "(RT_CPU);\n";
@@ -851,7 +1058,7 @@ int main(int argc, char** argv) {
             g_assert_escape = &escape;
             try {
                 const auto plan = Discover(m, start, end);
-                Emitter e{m, fn, fn_externs};
+                Emitter e{m, fn, fn_externs, fi};
                 e.Function(plan);
             } catch (const std::exception& ex) {
                 failed = true;
