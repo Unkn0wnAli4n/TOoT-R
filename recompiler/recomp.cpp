@@ -11,6 +11,9 @@
 
 #include <algorithm>
 #include <csetjmp>
+#include <thread>
+#include <atomic>
+#include <pthread.h>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -553,12 +556,27 @@ public:
     Emitter(const Module& m, std::ostream& os, std::set<std::string>& externs, const FlagInfo& fi)
         : m(m), os(os), externs(externs), fi(fi) {}
 
+    bool self_dispatch = false;                      // set before Function(): see there
+    bool uses_dispatch = false, uses_setjmp = false; // what Function() found
+
     void Function(const FunctionPlan& plan) {
         labels = std::unordered_set<u64>(plan.labels.begin(), plan.labels.end());
         plan_ = &plan;
-        os << "void " << FnName(m, plan.start) << "(RT_CPU_OWN c) {\n";
-        os << "    u64 next_pc; bool check_bit = false; (void)next_pc; (void)check_bit;\n";
-        uses_dispatch = false;
+        // A function's computed jumps go to one switch over all its blocks. In a very large function that makes one
+        // loop of the whole function, and the compiler's loop passes take minutes over it (the largest: 250 s of
+        // compiling, four fifths of it there). Such a function (self_dispatch) is entered with the block to start at,
+        // the switch is only reached from its head, and a computed jump is a tail call of the function itself.
+        const std::string name = FnName(m, plan.start);
+        if (self_dispatch) {
+            os << "static void " << name << "_at(RT_CPU_OWN c, u64 next_pc);\n";
+            os << "void " << name << "(RT_CPU_OWN c) { " << name << "_at(c, 0x" << Hex(plan.start) << "ULL); }\n";
+            os << "static void " << name << "_at(RT_CPU_OWN c, u64 next_pc) {\n";
+            os << "    bool check_bit = false; (void)check_bit;\n";
+        } else {
+            os << "void " << name << "(RT_CPU_OWN c) {\n";
+            os << "    u64 next_pc; bool check_bit = false; (void)next_pc; (void)check_bit;\n";
+        }
+        uses_dispatch = false; uses_setjmp = false;
         local_flags = fi.enabled && !fi.out.count(plan.start);
         NZ = local_flags ? "nzcv" : "c->nzcv";
         std::vector<std::unique_ptr<IR::Block>> blocks;
@@ -573,8 +591,9 @@ public:
             live = FlagsLiveIn(sum, fi.in);
             os << "    u32 nzcv = c->nzcv;\n";
         }
+        if (self_dispatch) os << "    if (next_pc != 0x" << Hex(plan.start) << "ULL) goto local_dispatch;\n";
         for (size_t i = 0; i < blocks.size(); ++i) Block(*blocks[i], plan.labels[i]);
-        if (uses_dispatch) {
+        if (uses_dispatch || self_dispatch) {
             os << "local_dispatch:\n    switch (next_pc) {\n";
             for (u64 l : plan.labels) os << "    case 0x" << Hex(l) << "ULL: goto L_" << Hex(l) << ";\n";
             os << "    default: rt_call(c, next_pc); return;\n    }\n";
@@ -592,7 +611,7 @@ public:
         if (m.setjmp_targets.count(target)) {
             // setjmp returns again when the guest longjmps: the runtime's native longjmp restores
             // the registers saved here and resumes this frame after the call.
-            externs.insert("!setjmp");
+            externs.insert("!setjmp"); uses_setjmp = true;
             return "if (RT_SETJMP(rt_setjmp_frame(c)) == 0) { " + PlainCall(target) + " }";
         }
         return PlainCall(target);
@@ -626,7 +645,6 @@ private:
     std::optional<u64> pushed_return;
     bool has_set_pc = false;
     u64 current_label = 0;
-    bool uses_dispatch = false;
     std::optional<u64> constant_pc;
 
     std::string Arg(const IR::Value& v) {
@@ -809,7 +827,8 @@ private:
                 } else {
                     // Indirect jump: a local label (jump table) or a tail call, resolved by the
                     // function's shared dispatch switch.
-                    os << "goto local_dispatch;";
+                    if (self_dispatch) os << "{ " << (local_flags ? "c->nzcv = nzcv; " : "") << "[[clang::musttail]] return " << FnName(m, plan_->start) << "_at(c, next_pc); }";
+                    else os << "goto local_dispatch;";
                     uses_dispatch = true;
                 }
             } else {
@@ -864,6 +883,29 @@ std::vector<u8> ReadFile(const std::string& path) {
 
 } // namespace
 
+// Runs f(i) for every i in [begin, end) on all the processors (RECOMP_THREADS=<n> sets how many; 1: in order on this
+// thread). The threads have large stacks, as the main thread has: the longest functions go deep.
+template <typename F> void ParallelFor(size_t begin, size_t end, F f) {
+    unsigned n = std::max(1u, std::thread::hardware_concurrency());
+    if (const char* e = std::getenv("RECOMP_THREADS")) n = (unsigned)std::max(1, std::atoi(e));
+    n = (unsigned)std::min<size_t>(n, end - begin);
+    if (n <= 1) { for (size_t i = begin; i < end; ++i) f(i); return; }
+    std::atomic<size_t> next{begin};
+    struct Job { std::atomic<size_t>* next; size_t end; F* f; } job{&next, end, &f};
+    const auto run = [](void* p) -> void* {
+        Job& j = *static_cast<Job*>(p);
+        for (;;) { const size_t i = j.next->fetch_add(1); if (i >= j.end) break; (*j.f)(i); }
+        return nullptr;
+    };
+    pthread_attr_t attr; pthread_attr_init(&attr); pthread_attr_setstacksize(&attr, 256u << 20);
+    std::vector<pthread_t> threads(n);
+    unsigned started = 0;
+    for (; started < n; ++started) if (pthread_create(&threads[started], &attr, run, &job) != 0) break;
+    pthread_attr_destroy(&attr);
+    if (!started) run(&job);
+    for (unsigned i = 0; i < started; ++i) pthread_join(threads[i], nullptr);
+}
+
 int main(int argc, char** argv) {
     if (argc < 6) {
         std::fprintf(stderr, "usage: recomp <image> <base> <functions> <out-dir> <prefix> [--overrides f] [--setjmp f] [--entries f] [--files N] [--text-size hex]\n");
@@ -875,7 +917,8 @@ int main(int argc, char** argv) {
     const std::string out_dir = argv[4];
     m.prefix = argv[5];
     size_t file_count = 256;
-    bool flags_in_cpu = false; // --flags cpu: NZCV in the Cpu, as before the flags local
+    bool flags_in_cpu = false;
+    bool self_dispatch_on = true; // --flags cpu: NZCV in the Cpu, as before the flags local
     for (int i = 6; i + 1 < argc; i += 2) {
         const std::string opt = argv[i];
         std::ifstream f(argv[i + 1]);
@@ -894,6 +937,8 @@ int main(int argc, char** argv) {
             while (f >> std::hex >> v) m.extra_entries.insert(m.base + v);
         } else if (opt == "--flags") {
             flags_in_cpu = std::string(argv[i + 1]) == "cpu";
+        } else if (opt == "--dispatch") { // "switch": the largest functions keep their one switch for computed jumps, as all others
+            self_dispatch_on = std::string(argv[i + 1]) != "switch";
         } else if (opt == "--files") {
             file_count = std::stoul(argv[i + 1]);
         } else if (opt == "--text-size") {
@@ -946,9 +991,8 @@ int main(int argc, char** argv) {
     FlagInfo fi;
     fi.enabled = !flags_in_cpu;
     if (fi.enabled) {
-        std::vector<FnSum> sums;
-        sums.reserve(m.starts.size());
-        for (size_t i = 0; i < m.starts.size(); ++i) {
+        std::vector<FnSum> sums(m.starts.size());
+        ParallelFor(0, m.starts.size(), [&](size_t i) {
             const u64 start = m.starts[i];
             const u64 end = i + 1 < m.starts.size() ? m.starts[i + 1] : m.base + (m.text_size ? m.text_size : m.image.size());
             FnSum sum{start, {}};
@@ -970,8 +1014,8 @@ int main(int argc, char** argv) {
                 sum.blocks.clear();
             }
             g_assert_escape = nullptr;
-            sums.push_back(std::move(sum));
-        }
+            sums[i] = std::move(sum);
+        });
         for (bool changed = true; changed;) {
             changed = false;
             for (size_t i = sums.size(); i-- > 0;) {
@@ -1027,7 +1071,7 @@ int main(int argc, char** argv) {
     // Files are split by generated size (compile time grows faster than linearly with file and
     // function size); very large functions get their own "_big" file, built with less optimization.
     constexpr size_t FileBudget = 4u << 20, BigFunction = 1u << 20;
-    size_t failures = 0, file_index = 0, big_index = 0;
+    size_t failures = 0, file_index = 0, big_index = 0, self_dispatched = 0;
     std::set<std::string> written;
     std::ostringstream body;
     std::set<std::string> externs;
@@ -1046,43 +1090,57 @@ int main(int argc, char** argv) {
         text.str({});
         ext.clear();
     };
-    for (size_t i = 0; i < m.starts.size(); ++i) {
-        const u64 start = m.starts[i];
-        const u64 end = i + 1 < m.starts.size() ? m.starts[i + 1] : m.base + (m.text_size ? m.text_size : m.image.size());
-        std::ostringstream fn;
-        std::set<std::string> fn_externs;
-        std::jmp_buf escape;
-        bool failed = false;
-        std::string reason;
-        if (setjmp(escape) == 0) {
-            g_assert_escape = &escape;
-            try {
-                const auto plan = Discover(m, start, end);
-                Emitter e{m, fn, fn_externs, fi};
-                e.Function(plan);
-            } catch (const std::exception& ex) {
-                failed = true;
-                reason = ex.what();
+    // The functions are translated on all the processors, a run of them at a time, and put into the files in order.
+    struct Made { std::string text; std::set<std::string> externs; std::string failed; bool self = false; };
+    constexpr size_t Run = 4096;
+    std::vector<Made> made(Run);
+    for (size_t first = 0; first < m.starts.size(); first += Run) {
+        const size_t count = std::min(Run, m.starts.size() - first);
+        ParallelFor(0, count, [&](size_t k) {
+            const size_t i = first + k;
+            Made& out = made[k]; out = {};
+            const u64 start = m.starts[i];
+            const u64 end = i + 1 < m.starts.size() ? m.starts[i + 1] : m.base + (m.text_size ? m.text_size : m.image.size());
+            std::ostringstream fn;
+            std::jmp_buf escape;
+            if (setjmp(escape) == 0) {
+                g_assert_escape = &escape;
+                try {
+                    const auto plan = Discover(m, start, end);
+                    Emitter e{m, fn, out.externs, fi};
+                    e.Function(plan);
+                    if (self_dispatch_on && fn.tellp() > (std::streamoff)BigFunction && e.uses_dispatch && !e.uses_setjmp) {
+                        fn.str({}); out.externs.clear();
+                        Emitter again{m, fn, out.externs, fi};
+                        again.self_dispatch = true;
+                        again.Function(plan);
+                        out.self = true;
+                    }
+                } catch (const std::exception& ex) {
+                    out.failed = ex.what(); if (out.failed.empty()) out.failed = "?";
+                }
+            } else {
+                out.failed = "dynarmic assertion (not code?)";
             }
-        } else {
-            failed = true;
-            reason = "dynarmic assertion (not code?)";
+            g_assert_escape = nullptr;
+            if (!out.failed.empty()) {
+                out.externs.clear();
+                out.text = "void " + FnName(m, start) + "(RT_CPU c) { rt_unreachable(c, 0x" + Hex(start) + "ULL); }\n";
+            } else out.text = fn.str();
+        });
+        for (size_t k = 0; k < count; ++k) {
+            Made& one = made[k];
+            if (!one.failed.empty()) { ++failures; std::fprintf(stderr, "function %llx: %s\n", (unsigned long long)m.starts[first + k], one.failed.c_str()); }
+            self_dispatched += one.self;
+            if (one.text.size() > BigFunction) {
+                std::ostringstream fn; fn << one.text;
+                flush(m.prefix + "_big_" + std::to_string(big_index++), fn, one.externs);
+                continue;
+            }
+            body << one.text;
+            externs.insert(one.externs.begin(), one.externs.end());
+            if (body.tellp() > (std::streamoff)FileBudget) flush(m.prefix + "_" + std::to_string(file_index++), body, externs);
         }
-        g_assert_escape = nullptr;
-        if (failed) {
-            ++failures;
-            std::fprintf(stderr, "function %llx: %s\n", (unsigned long long)start, reason.c_str());
-            fn.str({});
-            fn_externs.clear();
-            fn << "void " << FnName(m, start) << "(RT_CPU c) { rt_unreachable(c, 0x" << Hex(start) << "ULL); }\n";
-        }
-        if (fn.tellp() > (std::streamoff)BigFunction) {
-            flush(m.prefix + "_big_" + std::to_string(big_index++), fn, fn_externs);
-            continue;
-        }
-        body << fn.str();
-        externs.insert(fn_externs.begin(), fn_externs.end());
-        if (body.tellp() > (std::streamoff)FileBudget) flush(m.prefix + "_" + std::to_string(file_index++), body, externs);
     }
     if (body.tellp() > 0) flush(m.prefix + "_" + std::to_string(file_index++), body, externs);
     // Remove files of an earlier, different split.
@@ -1091,7 +1149,7 @@ int main(int argc, char** argv) {
         if (name.rfind(m.prefix + "_", 0) == 0 && name != m.prefix + "_table.cpp" && !written.count(name))
             std::filesystem::remove(entry.path());
     }
-    std::fprintf(stderr, "%zu files, %zu big functions\n", file_index, big_index);
+    std::fprintf(stderr, "%zu files, %zu big functions (%zu of them enter themselves for their computed jumps)\n", file_index, big_index, self_dispatched);
     std::fprintf(stderr, "done, %zu functions failed\n", failures);
     return failures ? 1 : 0;
 }

@@ -33,4 +33,4 @@ target_compile_options(dynarmic_frontend PRIVATE -w)
 target_link_libraries(dynarmic_frontend PUBLIC fmt::fmt)
 
 add_executable(recomp recomp.cpp dynarmic_hooks.cpp)
-target_link_libraries(recomp PRIVATE dynarmic_frontend)
+target_link_libraries(recomp PRIVATE dynarmic_frontend pthread)
