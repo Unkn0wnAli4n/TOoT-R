@@ -918,7 +918,8 @@ int main(int argc, char** argv) {
     m.prefix = argv[5];
     size_t file_count = 256;
     bool flags_in_cpu = false;
-    bool self_dispatch_on = true; // --flags cpu: NZCV in the Cpu, as before the flags local
+    bool self_dispatch_on = true;
+    std::unordered_set<u64> hot; bool have_hot = false; // --flags cpu: NZCV in the Cpu, as before the flags local
     for (int i = 6; i + 1 < argc; i += 2) {
         const std::string opt = argv[i];
         std::ifstream f(argv[i + 1]);
@@ -937,6 +938,11 @@ int main(int argc, char** argv) {
             while (f >> std::hex >> v) m.extra_entries.insert(m.base + v);
         } else if (opt == "--flags") {
             flags_in_cpu = std::string(argv[i + 1]) == "cpu";
+        } else if (opt == "--hot") { // offsets of the functions the game spends its time in: the others go into "_cold_" files, built with less
+            std::ifstream f(argv[i + 1]);
+            u64 v;
+            while (f >> std::hex >> v) hot.insert(m.base + v);
+            have_hot = true;
         } else if (opt == "--dispatch") { // "switch": the largest functions keep their one switch for computed jumps, as all others
             self_dispatch_on = std::string(argv[i + 1]) != "switch";
         } else if (opt == "--files") {
@@ -1071,7 +1077,9 @@ int main(int argc, char** argv) {
     // Files are split by generated size (compile time grows faster than linearly with file and
     // function size); very large functions get their own "_big" file, built with less optimization.
     constexpr size_t FileBudget = 4u << 20, BigFunction = 1u << 20;
-    size_t failures = 0, file_index = 0, big_index = 0, self_dispatched = 0;
+    size_t failures = 0, file_index = 0, big_index = 0, self_dispatched = 0, cold_index = 0, cold_functions = 0;
+    std::ostringstream cold_body;
+    std::set<std::string> cold_externs;
     std::set<std::string> written;
     std::ostringstream body;
     std::set<std::string> externs;
@@ -1137,11 +1145,20 @@ int main(int argc, char** argv) {
                 flush(m.prefix + "_big_" + std::to_string(big_index++), fn, one.externs);
                 continue;
             }
+            if (have_hot && !hot.count(m.starts[first + k])) {
+                ++cold_functions;
+                cold_body << one.text;
+                cold_externs.insert(one.externs.begin(), one.externs.end());
+                if (cold_body.tellp() > (std::streamoff)FileBudget) flush(m.prefix + "_cold_" + std::to_string(cold_index++), cold_body, cold_externs);
+                continue;
+            }
             body << one.text;
             externs.insert(one.externs.begin(), one.externs.end());
             if (body.tellp() > (std::streamoff)FileBudget) flush(m.prefix + "_" + std::to_string(file_index++), body, externs);
         }
     }
+    if (cold_body.tellp() > 0) flush(m.prefix + "_cold_" + std::to_string(cold_index++), cold_body, cold_externs);
+    if (have_hot) std::fprintf(stderr, "hot list: %zu functions named, %zu of %zu functions in %zu cold files\n", hot.size(), cold_functions, m.starts.size(), cold_index);
     if (body.tellp() > 0) flush(m.prefix + "_" + std::to_string(file_index++), body, externs);
     // Remove files of an earlier, different split.
     for (const auto& entry : std::filesystem::directory_iterator(out_dir)) {

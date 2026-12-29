@@ -28,7 +28,7 @@ else()
     # -fno-slp-vectorize: generated code keeps guest registers in Cpu; merging two 8-byte register
     # loads into one 16-byte load right after the caller's 8-byte stores (x29/x30 in every prologue)
     # defeats store forwarding.
-    target_compile_options(game_code PRIVATE -O2 -w ${ARCH_FLAGS} -fno-strict-aliasing -fno-slp-vectorize)
+    target_compile_options(game_code PRIVATE -w ${ARCH_FLAGS} -fno-strict-aliasing -fno-slp-vectorize)
     # The game's code may assume that its memory accesses never touch a Cpu (runtime/ops.h, RT_CPU).
     option(OOT_CPU_MAY_ALIAS "Build the game's code without the promise that guest memory is not CPU state" OFF)
     target_compile_definitions(game_code PRIVATE RT_GUEST_CODE=1)
@@ -37,7 +37,7 @@ else()
     else()
         # (the compiler stops asking whether a pointer was kept after 100 uses of it, and a generated function uses
         # its Cpu pointer thousands of times: with the default the promise changed nothing at all)
-        target_compile_options(game_code PRIVATE "SHELL:-mllvm -capture-tracking-max-uses-to-explore=1000000")
+        set(OOT_NOALIAS_FLAGS "-mllvm -capture-tracking-max-uses-to-explore=1000000")
     endif()
     # Single huge functions: optimization time grows superlinearly, so build them at -O1.
     # Profile-guided optimisation (tools/build_game.py): OOT_PGO=generate counts where the game's time goes
@@ -50,9 +50,18 @@ else()
     elseif(OOT_PGO)
         target_compile_options(game_code PRIVATE "-fprofile-instr-use=${OOT_PGO}")
     endif()
+    # Three kinds of generated file. The code the game spends its time in (the recompiler's --hot list; all of it when
+    # there is no list for this game version): -O2. The rest, "_cold_": -O1 and the quick instruction selector, a
+    # third less compiling for code that runs seldom or never. "_big_", one very large function each: -O1.
+    # OOT_COLD_ALL (a measurement): everything but the big ones as the cold code is.
+    option(OOT_COLD_ALL "Build all the game's code as its cold code is built" OFF)
     foreach(src ${GAME_SOURCES})
         if(src MATCHES "_big_[0-9]+\\.cpp$")
-            set_source_files_properties(${src} PROPERTIES COMPILE_OPTIONS "-O1")
+            set_source_files_properties(${src} PROPERTIES COMPILE_FLAGS "-O1 ${OOT_NOALIAS_FLAGS}")
+        elseif(OOT_COLD_ALL OR src MATCHES "_cold_[0-9]+\\.cpp$")
+            set_source_files_properties(${src} PROPERTIES COMPILE_FLAGS "-O1 -mllvm -fast-isel")
+        else()
+            set_source_files_properties(${src} PROPERTIES COMPILE_FLAGS "-O2 ${OOT_NOALIAS_FLAGS}")
         endif()
     endforeach()
 endif()

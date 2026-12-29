@@ -136,7 +136,7 @@ def game_key(data, pgo=""):
     files = []
     for pattern in ["recompiler/*.cpp", "recompiler/CMakeLists.txt", "third_party/dynarmic/**/*",
                     "data/names/*.names", "tools/module_info.py", "tools/setjmp_targets.py",
-                    "tools/oot_patches.py", "runtime/ops.h", "cmake/GameCode.cmake"]:
+                    "tools/oot_patches.py", "runtime/ops.h", "cmake/GameCode.cmake", "data/v*/*.hot"]:
         files += [p for p in glob.glob(os.path.join(ROOT, pattern), recursive=True) if os.path.isfile(p)]
     for p in sorted(files):
         h.update(os.path.relpath(p, ROOT).replace("\\", "/").encode())
@@ -155,6 +155,10 @@ def game_key(data, pgo=""):
     h.update(" ".join(TOOLCHAIN).encode())
     if pgo:  # (a training build, or which profile: its file name holds its digest)
         h.update(("pgo " + os.path.basename(pgo)).encode())
+    if os.environ.get("OOT_COLD_ALL"):  # (a measurement: cmake/GameCode.cmake)
+        h.update(b"cold all")
+    if os.environ.get("OOT_NO_HOT_LIST"):
+        h.update(b"no hot list")
     return h.hexdigest()[:16]
 
 
@@ -164,6 +168,24 @@ def build_tools(work, jobs):
         cmake_configure(os.path.join(ROOT, "recompiler"), tools, [], target=False)
     run(["cmake", "--build", tools, "-j", str(jobs)])
     return tools
+
+
+def hot_list(data, name):
+    """The list of the module's functions that play spends its time in (data/<version>/<name>.hot), when the data
+    folder's module is that tested version's; None otherwise, and all of the module is built as hot code is."""
+    if os.environ.get("OOT_NO_HOT_LIST"):
+        return None
+    try:
+        digest = sha256_file(os.path.join(data, name + ".img"))
+    except OSError:
+        return None
+    for path in sorted(glob.glob(os.path.join(ROOT, "data", "v*", "images.sha256"))):
+        with open(path) as f:
+            if any(line.split() == [digest, name + ".img"] for line in f):
+                hot = os.path.join(os.path.dirname(path), name + ".hot")
+                if os.path.isfile(hot) and os.path.getsize(hot):
+                    return hot
+    return None
 
 
 def known_versions():
@@ -291,6 +313,8 @@ def object_key(pgo=""):
     h.update(" ".join(TOOLCHAIN).encode())
     if pgo:
         h.update(("pgo " + os.path.basename(pgo)).encode())
+    if os.environ.get("OOT_COLD_ALL"):
+        h.update(b"cold all")
     return h.hexdigest()[:32]
 
 
@@ -354,6 +378,9 @@ def generate(tools, data, work):
         setjmp = os.path.join(meta, name + ".setjmp")
         if os.path.getsize(setjmp):
             cmd += ["--setjmp", setjmp]
+        hot = hot_list(data, name)
+        if hot:
+            cmd += ["--hot", hot]
         log(f"recompiling {name}")
         with open(os.path.join(work, name + ".recomp.log"), "w") as errors:
             run(cmd, stderr=errors)
@@ -384,7 +411,7 @@ def build_game_code(tools, data, work, jobs, pgo=""):
         os.environ["OOT_OBJCACHE"] = objects
         os.environ["OOT_OBJCACHE_KEY"] = object_key(pgo)
         launcher = ["-DCMAKE_CXX_COMPILER_LAUNCHER=" + sys.executable.replace("\\", "/") + ";" + os.path.join(ROOT, "tools", "objcache.py").replace("\\", "/")]
-    cmake_configure(ROOT, build, [f"-DGEN_DIR={gen}", "-DOOT_GAME_ONLY=ON", f"-DOOT_PGO={pgo}"] + launcher)
+    cmake_configure(ROOT, build, [f"-DGEN_DIR={gen}", "-DOOT_GAME_ONLY=ON", f"-DOOT_PGO={pgo}"] + (["-DOOT_COLD_ALL=ON"] if os.environ.get("OOT_COLD_ALL") else []) + launcher)
     if pgo:
         log("profile-guided: " + ("a training build (counts written to <data>/pgo)" if pgo == "generate" else os.path.basename(pgo)))
     step("compile")
