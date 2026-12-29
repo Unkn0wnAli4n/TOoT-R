@@ -1391,12 +1391,13 @@ void rt_svc(Cpu* c, u32 imm) {
             std::lock_guard l{m};
             auto& e = total[key]; e.first += std::chrono::duration<double, std::milli>(now - t0).count(); ++e.second;
             if (now - at > std::chrono::seconds(5)) {
-                std::vector<std::pair<double, std::array<u64, 9>>> top; for (auto& [k, v] : total) top.push_back({v.first, k});
+                static const bool by_calls = std::getenv("OOT_SVC_TIME_BY_CALLS") != nullptr; // (the most often called first, not the longest)
+                std::vector<std::pair<double, std::array<u64, 9>>> top; for (auto& [k, v] : total) top.push_back({by_calls ? (double)v.second : v.first, k});
                 std::sort(top.rbegin(), top.rend());
                 for (size_t i = 0; i < top.size() && i < 14; ++i) {
                     std::string chain; char b[40];
                     for (int d = 1; d < 9 && top[i].second[d]; ++d) { std::snprintf(b, sizeof b, " %#llx", (unsigned long long)top[i].second[d]); chain += b; }
-                    RT_LOG("svc time: %#llx: %.0f ms in 5 s, %llu calls, from%s", (unsigned long long)top[i].second[0], top[i].first, (unsigned long long)total[top[i].second].second, chain.c_str());
+                    RT_LOG("svc time: %#llx: %.0f ms in 5 s, %llu calls, from%s", (unsigned long long)top[i].second[0], total[top[i].second].first, (unsigned long long)total[top[i].second].second, chain.c_str());
                 }
                 total.clear(); at = now;
             }
