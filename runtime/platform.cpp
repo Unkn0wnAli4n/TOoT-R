@@ -130,7 +130,36 @@ LONG WINAPI UnhandledFilter(EXCEPTION_POINTERS* e) {
     return EXCEPTION_CONTINUE_SEARCH;
 }
 } // namespace
-void LogUnhandledExceptions() { SetUnhandledExceptionFilter(UnhandledFilter); }
+namespace {
+thread_local DriverGuard* driver_guard = nullptr;
+[[noreturn]] void DriverRecover() { __builtin_longjmp(driver_guard->buf, 1); }
+// (after the other handlers: a fault in a range that is committed on demand is theirs)
+LONG CALLBACK DriverHandler(EXCEPTION_POINTERS* e) {
+    const DWORD code = e->ExceptionRecord->ExceptionCode;
+    if (!driver_guard || (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_ILLEGAL_INSTRUCTION && code != EXCEPTION_INT_DIVIDE_BY_ZERO &&
+                          code != EXCEPTION_PRIV_INSTRUCTION && code != EXCEPTION_IN_PAGE_ERROR)) return EXCEPTION_CONTINUE_SEARCH;
+    MEMORY_BASIC_INFORMATION info;
+    if (!VirtualQuery(e->ExceptionRecord->ExceptionAddress, &info, sizeof info) || !info.AllocationBase ||
+        info.AllocationBase == static_cast<void*>(GetModuleHandleA(nullptr))) return EXCEPTION_CONTINUE_SEARCH; // (the game's own fault)
+    static std::atomic<unsigned> told{0};
+    if (told++ < 10) {
+        char module[MAX_PATH] = "?";
+        GetModuleFileNameA(static_cast<HMODULE>(info.AllocationBase), module, sizeof module);
+        std::fprintf(stderr, "[rt] driver fault %#lx in %s+%#llx: that call is given up\n", (unsigned long)code, module,
+                     (unsigned long long)(reinterpret_cast<std::uint64_t>(e->ExceptionRecord->ExceptionAddress) - reinterpret_cast<std::uint64_t>(info.AllocationBase)));
+        std::fflush(stderr);
+    }
+    // (as a call of DriverRecover from below where the fault was: it jumps back into DriverCall)
+    e->ContextRecord->Rsp = ((e->ContextRecord->Rsp - 1024) & ~std::uint64_t(15)) - 8;
+    e->ContextRecord->Rip = reinterpret_cast<std::uint64_t>(&DriverRecover);
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+} // namespace
+DriverGuard*& CurrentDriverGuard() { return driver_guard; }
+void LogUnhandledExceptions() {
+    SetUnhandledExceptionFilter(UnhandledFilter);
+    if (!std::getenv("OOT_NO_DRIVER_GUARD")) AddVectoredExceptionHandler(0, DriverHandler);
+}
 void LazyCommitRange(void* base, size_t size) {
     static bool installed = false;
     if (!installed) { installed = true; AddVectoredExceptionHandler(1, LazyHandler); }

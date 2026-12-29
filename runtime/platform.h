@@ -72,6 +72,22 @@ std::atomic<long>& Knob(const char* name, long value);
 // The CPU threads this process may run on: the processors its affinity allows, not the PC's count (a game confined to
 // four cores sizes its helper threads for four). OOT_CPU_THREADS=<n> sets it.
 unsigned CpuThreads();
+// A call into a graphics driver that may fault (AMD's on Windows did while it built a pipeline, on a ROG Ally: the game
+// closed at every start). Windows: a fault of the calling thread inside f, in a module that is not the game's own, ends f
+// there and the answer is false; the driver's own state for that call is left as it was. Elsewhere f just runs.
+struct DriverGuard { void* buf[5]; DriverGuard* prev; };
+#ifdef _WIN32
+DriverGuard*& CurrentDriverGuard();
+template <typename F> [[gnu::noinline]] bool DriverCall(F&& f) {
+    DriverGuard g; DriverGuard*& current = CurrentDriverGuard(); g.prev = current;
+    DriverGuard* const before = g.prev;
+    if (__builtin_setjmp(g.buf)) { CurrentDriverGuard() = before; return false; }
+    current = &g; f(); CurrentDriverGuard() = before;
+    return true;
+}
+#else
+template <typename F> bool DriverCall(F&& f) { f(); return true; }
+#endif
 #ifdef _WIN32
 // Logs an exception nothing handled (its code, where, in which module) before Windows closes the game: without it a
 // fault inside a driver left a log that just ended.

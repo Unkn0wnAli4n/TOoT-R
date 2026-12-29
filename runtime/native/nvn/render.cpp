@@ -43,6 +43,29 @@
 #include "vk_fsr3_inputs.h"
 #include "dlss_actor.h"
 #include "pipeline_list.h"
+
+namespace nvn {
+// vkCreate*Pipelines through rt::DriverCall: a driver that faults while it builds one (Windows) is tried once more
+// without its optimizer, where AMD's compiler has built what it could not with it; a second fault is an error like any
+// other the driver gives (a draw without its pipeline, or the start-up pass's "could not be").
+template <typename Info, typename Create> VkResult GuardedPipelines(const Info* info, VkPipeline* out, Create create) {
+    VkResult result = VK_ERROR_UNKNOWN;
+    if (rt::DriverCall([&] { result = create(info); })) return result;
+    static std::atomic<u32> told{0};
+    Info plain = *info; plain.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT; plain.flags &= ~VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
+    *out = VK_NULL_HANDLE; result = VK_ERROR_UNKNOWN;
+    const bool again = rt::DriverCall([&] { result = create(&plain); });
+    if (told++ < 10) RT_LOG("pipeline: the driver faulted building one; %s", again && result == VK_SUCCESS ? "built without its optimizer" : "not built without its optimizer either");
+    if (!again) { *out = VK_NULL_HANDLE; return VK_ERROR_UNKNOWN; }
+    return result;
+}
+inline VkResult GuardedGraphicsPipelines(VkDevice device, VkPipelineCache cache, u32, const VkGraphicsPipelineCreateInfo* info, const VkAllocationCallbacks*, VkPipeline* out) {
+    return GuardedPipelines(info, out, [&](const VkGraphicsPipelineCreateInfo* i) { return vkCreateGraphicsPipelines(device, cache, 1, i, nullptr, out); });
+}
+inline VkResult GuardedComputePipelines(VkDevice device, VkPipelineCache cache, u32, const VkComputePipelineCreateInfo* info, const VkAllocationCallbacks*, VkPipeline* out) {
+    return GuardedPipelines(info, out, [&](const VkComputePipelineCreateInfo* i) { return vkCreateComputePipelines(device, cache, 1, i, nullptr, out); });
+}
+} // namespace nvn
 using namespace rt;
 namespace nvn {
 bool LsReadSubmitted(u64 address, void* dst, u64 size);
@@ -1556,13 +1579,13 @@ VkPipeline CreateGraphicsPipeline(const PipelineDesc& d,VkPipelineLayout layout,
     VkPipelineRenderingCreateInfo ri{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};ri.colorAttachmentCount=d.color_count;ri.pColorAttachmentFormats=colors;ri.depthAttachmentFormat=(VkFormat)d.depth_format;ri.stencilAttachmentFormat=(VkFormat)d.stencil_format;
     VkGraphicsPipelineCreateInfo pi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};pi.pNext=&ri;StagePins pinned;const auto& pinned_stages=pinned.Apply(stages);pi.stageCount=pinned_stages.size();pi.pStages=pinned_stages.data();pi.pVertexInputState=mesh?nullptr:&vi;pi.pInputAssemblyState=mesh?nullptr:&ia;pi.pViewportState=&vp;pi.pRasterizationState=&rs;pi.pMultisampleState=&ms;pi.pDepthStencilState=&ds;pi.pColorBlendState=&cb;pi.pDynamicState=&dy;pi.layout=layout;
     VkPipeline created=VK_NULL_HANDLE;
-    VkResult result=vkCreateGraphicsPipelines(vk.device,PipelineCache(),1,&pi,nullptr,&created);
+    VkResult result=GuardedGraphicsPipelines(vk.device,PipelineCache(),1,&pi,nullptr,&created);
     // (AMD's Windows compiler fails on some of the game's programs - the Market's and Kakariko's dogs - with its optimizer
     // on, and builds them with it off: one more try that way, not after running out of memory. OOT_NO_PIPELINE_RETRY=1: not)
     {static const bool off=std::getenv("OOT_NO_PIPELINE_RETRY")!=nullptr;
      if(result!=VK_SUCCESS&&!off&&result!=VK_ERROR_OUT_OF_HOST_MEMORY&&result!=VK_ERROR_OUT_OF_DEVICE_MEMORY){
         pi.flags|=VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;created=VK_NULL_HANDLE;
-        const VkResult again=vkCreateGraphicsPipelines(vk.device,PipelineCache(),1,&pi,nullptr,&created);
+        const VkResult again=GuardedGraphicsPipelines(vk.device,PipelineCache(),1,&pi,nullptr,&created);
         static std::atomic<u32> told{0};if(told++<10)RT_LOG("pipeline: the driver could not build one (%d)%s",(int)result,again==VK_SUCCESS?"; built without its optimizer":", not without its optimizer either");
         result=again;}}
     if(fatal)VK_CHECK(result);else if(result!=VK_SUCCESS)return VK_NULL_HANDLE;
@@ -1583,7 +1606,7 @@ bool CreateMeshFallbackPipelines(const PipelineDesc& d,VkPipelineLayout layout,c
         VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};ci.stage={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
         ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=module;ci.stage.pName="main";ci.layout=layout;
         VkPipelineShaderStageRequiredSubgroupSizeCreateInfo pin;PinSubgroup(ci.stage,pin,threads);
-        VkPipeline created=VK_NULL_HANDLE;const VkResult result=vkCreateComputePipelines(vk.device,PipelineCache(),1,&ci,nullptr,&created);
+        VkPipeline created=VK_NULL_HANDLE;const VkResult result=GuardedComputePipelines(vk.device,PipelineCache(),1,&ci,nullptr,&created);
         if(fatal)VK_CHECK(result);else if(result!=VK_SUCCESS)return VK_NULL_HANDLE;
         return created;};
     const auto discard=[&]{for(u32 i=0;i<3;++i)if(out[i]){vkDestroyPipeline(vk.device,out[i],nullptr);out[i]=VK_NULL_HANDLE;}return false;};
@@ -1629,7 +1652,7 @@ void InitializeMeshFallback(){
         VkShaderModule module;VK_CHECK(vkCreateShaderModule(vk.device,&mi,nullptr,&module));
         VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};ci.stage={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
         ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=module;ci.stage.pName="main";ci.layout=f.advance_layout;
-        VK_CHECK(vkCreateComputePipelines(vk.device,PipelineCache(),1,&ci,nullptr,&f.advance));
+        VK_CHECK(GuardedComputePipelines(vk.device,PipelineCache(),1,&ci,nullptr,&f.advance));
         vkDestroyShaderModule(vk.device,module,nullptr);
     }
     {   // (the draws' commands: copied from the records' header on the GPU, read by the draws, and by the CPU afterwards
@@ -1740,7 +1763,7 @@ Pipeline& GetPipelineOld(bool mesh) {
         VkGraphicsPipelineCreateInfo pi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};pi.pNext=&ri;StagePins pinned;const auto& pinned_stages=pinned.Apply(stages);pi.stageCount=pinned_stages.size();pi.pStages=pinned_stages.data();pi.pVertexInputState=mesh?nullptr:&vi;pi.pInputAssemblyState=mesh?nullptr:&ia;pi.pViewportState=&vp;pi.pRasterizationState=&rs;pi.pMultisampleState=&ms;pi.pDepthStencilState=&ds;pi.pColorBlendState=&cb;pi.pDynamicState=&dy;pi.layout=target->layout;
         {const auto t0=std::chrono::steady_clock::now();
         VkPipeline created=VK_NULL_HANDLE;
-        VK_CHECK(vkCreateGraphicsPipelines(vk.device,PipelineCache(),1,&pi,nullptr,&created));
+        VK_CHECK(GuardedGraphicsPipelines(vk.device,PipelineCache(),1,&pi,nullptr,&created));
         target->pipeline.store(created,std::memory_order_release);
         std::lock_guard timing{compile_time_mutex};
         compile_time.pipelines+=std::chrono::duration<double>(std::chrono::steady_clock::now()-t0).count();++compile_time.created;}
@@ -2555,7 +2578,7 @@ void InitializeIndirectClamp(){
     VkShaderModule module;VK_CHECK(vkCreateShaderModule(vk.device,&mi,nullptr,&module));
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};ci.stage={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
     ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=module;ci.stage.pName="main";ci.layout=c.layout;
-    VK_CHECK(vkCreateComputePipelines(vk.device,PipelineCache(),1,&ci,nullptr,&c.pipeline));
+    VK_CHECK(GuardedComputePipelines(vk.device,PipelineCache(),1,&ci,nullptr,&c.pipeline));
     vkDestroyShaderModule(vk.device,module,nullptr);
 }
 // ---- frame skip (on by default; OOT_FRAME_SKIP=0 disables) -------------------------------------------------------------
@@ -3475,7 +3498,7 @@ bool PrewarmPipeline(const plist::Record& rec,bool keep=true){
         VkPipelineShaderStageRequiredSubgroupSizeCreateInfo pin;PinSubgroup(ci.stage,pin);
         static const u64 noopt_words=std::getenv("OOT_NOOPT_WORDS")?std::strtoull(std::getenv("OOT_NOOPT_WORDS"),nullptr,10):40000;
         if(vk.properties.vendorID==0x1002&&noopt_words&&results[0].spirv.size()>noopt_words)ci.flags|=VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
-        if(vkCreateComputePipelines(vk.device,PipelineCache(),1,&ci,nullptr,&created)!=VK_SUCCESS)created=VK_NULL_HANDLE;
+        if(GuardedComputePipelines(vk.device,PipelineCache(),1,&ci,nullptr,&created)!=VK_SUCCESS)created=VK_NULL_HANDLE;
     }else{
         std::vector<VkPipelineShaderStageCreateInfo> stages;
         for(size_t i=0;i<results.size();++i){VkPipelineShaderStageCreateInfo si{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};si.stage=ShaderVkStage[rec.shaders[i].stage];si.module=modules.list[i];si.pName="main";stages.push_back(si);}
@@ -3780,11 +3803,11 @@ void Dispatch(u32 gx,u32 gy,u32 gz,u64 indirect=0){
         VkPipeline created=VK_NULL_HANDLE;
         if(quick){ // (the optimized one from the driver's cache when it is there: unoptimized ones are only for first builds)
             VkComputePipelineCreateInfo cached=ci;cached.flags|=VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
-            if(vkCreateComputePipelines(vk.device,PipelineCache(),1,&cached,nullptr,&created)==VK_SUCCESS&&created)quick=false;
+            if(GuardedComputePipelines(vk.device,PipelineCache(),1,&cached,nullptr,&created)==VK_SUCCESS&&created)quick=false;
             else created=VK_NULL_HANDLE;
         }
         if(quick)ci.flags|=VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
-        if(!created)VK_CHECK(vkCreateComputePipelines(vk.device,PipelineCache(),1,&ci,nullptr,&created));
+        if(!created)VK_CHECK(GuardedComputePipelines(vk.device,PipelineCache(),1,&ci,nullptr,&created));
         slot->pipeline.store(created);
         if(quick){
             Pipeline* target=slot.get();const VkShaderModule module=v.module;const VkPipelineLayout layout=slot->layout;const u64 address=stage.shader->address;
@@ -3794,7 +3817,7 @@ void Dispatch(u32 gx,u32 gy,u32 gz,u64 indirect=0){
                 ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=module;ci.stage.pName="main";ci.layout=layout;
                 VkPipelineShaderStageRequiredSubgroupSizeCreateInfo pin;PinSubgroup(ci.stage,pin);
                 VkPipeline optimized=VK_NULL_HANDLE;
-                if(vkCreateComputePipelines(vk.device,PipelineCache(),1,&ci,nullptr,&optimized)!=VK_SUCCESS)return;
+                if(GuardedComputePipelines(vk.device,PipelineCache(),1,&ci,nullptr,&optimized)!=VK_SUCCESS)return;
                 const VkPipeline old=target->pipeline.exchange(optimized);
                 RT_LOG("compute pipeline for shader %#llx optimized on a worker in %.0f ms",(unsigned long long)address,std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count());
                 AfterFlush([old]{vkDestroyPipeline(Vk().device,old,nullptr);}); // (after work recorded with it)
@@ -4206,7 +4229,7 @@ void InitializeGpuCounters(){
     VkShaderModule module;VK_CHECK(vkCreateShaderModule(vk.device,&mi,nullptr,&module));
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};ci.stage={VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
     ci.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;ci.stage.module=module;ci.stage.pName="main";ci.layout=gpu_counters.layout;
-    VK_CHECK(vkCreateComputePipelines(vk.device,PipelineCache(),1,&ci,nullptr,&gpu_counters.pipeline));
+    VK_CHECK(GuardedComputePipelines(vk.device,PipelineCache(),1,&ci,nullptr,&gpu_counters.pipeline));
     vkDestroyShaderModule(vk.device,module,nullptr);
     gpu_counters.begin=reinterpret_cast<PFN_vkCmdBeginConditionalRenderingEXT>(vkGetDeviceProcAddr(vk.device,"vkCmdBeginConditionalRenderingEXT"));
     gpu_counters.end=reinterpret_cast<PFN_vkCmdEndConditionalRenderingEXT>(vkGetDeviceProcAddr(vk.device,"vkCmdEndConditionalRenderingEXT"));
