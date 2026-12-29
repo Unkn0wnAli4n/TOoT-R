@@ -203,6 +203,57 @@ def block_starts(addresses):
     return sorted(a for a in out if a is not None)
 
 
+def _hook_file(path, sites):
+    """One generated file's hooks: (an error or None, how many were placed, their ids)."""
+    import re
+    block, call, ret, head, jump, tail = sites
+    placed = set()
+    s = open(path).read()
+    if "oot_site(c," in s or "oot_call(c," in s or "oot_fn(c," in s:
+        return ("oot_patches: %s is hooked already" % os.path.basename(path), 0, [])
+    n = 0
+    for off, ident in block:
+        label = "L_%x: {\n" % (BASE + off)
+        if s.count(label) == 1:
+            s = s.replace(label, label + "    oot_site(c, %d);\n" % ident, 1); n += 1; placed.add(ident)
+    for off, target, ident in jump:
+        label = "L_%x: {\n" % (BASE + off)
+        if s.count(label) == 1 and s.count("L_%x: {\n" % (BASE + target)) == 1:
+            s = s.replace(label, label + "    if (oot_fn(c, %d)) goto L_%x;\n" % (ident, BASE + target), 1); n += 1; placed.add(ident)
+    for off, ident in tail:
+        label = "L_%x: {\n" % (BASE + off)
+        if s.count(label) == 1:
+            s = s.replace(label, label + "    if (oot_fn(c, %d)) return;\n" % ident, 1); n += 1; placed.add(ident)
+    for off, ident in call:
+        ret_at = BASE + off
+        if ("    c->x[30] = 0x%xULL;\n" % ret_at) not in s:
+            continue
+        pattern = re.compile(r"(    c->x\[30\] = 0x%xULL;\n(?:    next_pc = [^\n]+;\n)?    )(?:rt_call\(c, ([^;]+)\)|main_([0-9a-f]+)\(c\)); goto L_%x;" % (ret_at, ret_at))
+        hits = pattern.findall(s)
+        if len(hits) == 1:
+            s = pattern.sub(lambda m: "%soot_call(c, %s, %d); goto L_%x;" % (m.group(1), m.group(2) if m.group(2) else "0x%sULL" % m.group(3), ident, ret_at), s, 1); n += 1; placed.add(ident)
+    for off, ident in ret + head:
+        # (a function's head as the recompiler writes it: "Cpu* c", or "RT_CPU_OWN c" since the game's code is
+        # built with the promise that its memory is never a Cpu. Looked for in the first form only, every hook at
+        # a function's head or returns was left out without a word that it was this.)
+        top = next((t for t in ("void main_%x(RT_CPU_OWN c) {\n" % (BASE + off), "void main_%x(Cpu* c) {\n" % (BASE + off)) if t in s), None)
+        if top is None:
+            continue
+        where = s.find(top)
+        if (off, ident) in head:
+            s = s[:where + len(top)] + "    if (oot_fn(c, %d)) return;\n" % ident + s[where + len(top):]; n += 1; placed.add(ident)
+        else:
+            end = s.find("\nvoid main_", where + len(top)); end = end if end >= 0 else len(s)
+            body, k = re.subn(r"\breturn;", "{ oot_site(c, %d); return; }" % ident, s[where:end])
+            if k:
+                s = s[:where] + body + s[end:]; n += 1; placed.add(ident)
+    if n:
+        if s.count('#include "ops.h"\n') != 1:
+            return ("oot_patches: %s does not include ops.h once" % os.path.basename(path), 0, [])
+        open(path, "w").write(s.replace('#include "ops.h"\n', '#include "ops.h"\n' + HOOK_DECL, 1))
+    return (None, n, sorted(placed))
+
+
 def hooks(gen, found=None):
     """The hooks put into the generated code, each where its site is in this game (a site this game version does not
     have is left out, with what it was for)."""
@@ -221,49 +272,27 @@ def hooks(gen, found=None):
     want = len(block) + len(call) + len(ret) + len(head) + len(jump) + len(tail)
     done = 0
     placed = set()
-    for path in sorted(glob.glob(os.path.join(gen, "main", "*.cpp"))):
-        s = open(path).read()
-        if "oot_site(c," in s or "oot_call(c," in s or "oot_fn(c," in s:
-            sys.exit("oot_patches: %s is hooked already" % os.path.basename(path))
-        n = 0
-        for off, ident in block:
-            label = "L_%x: {\n" % (BASE + off)
-            if s.count(label) == 1:
-                s = s.replace(label, label + "    oot_site(c, %d);\n" % ident, 1); n += 1; placed.add(ident)
-        for off, target, ident in jump:
-            label = "L_%x: {\n" % (BASE + off)
-            if s.count(label) == 1 and s.count("L_%x: {\n" % (BASE + target)) == 1:
-                s = s.replace(label, label + "    if (oot_fn(c, %d)) goto L_%x;\n" % (ident, BASE + target), 1); n += 1; placed.add(ident)
-        for off, ident in tail:
-            label = "L_%x: {\n" % (BASE + off)
-            if s.count(label) == 1:
-                s = s.replace(label, label + "    if (oot_fn(c, %d)) return;\n" % ident, 1); n += 1; placed.add(ident)
-        for off, ident in call:
-            ret_at = BASE + off
-            pattern = re.compile(r"(    c->x\[30\] = 0x%xULL;\n(?:    next_pc = [^\n]+;\n)?    )(?:rt_call\(c, ([^;]+)\)|main_([0-9a-f]+)\(c\)); goto L_%x;" % (ret_at, ret_at))
-            hits = pattern.findall(s)
-            if len(hits) == 1:
-                s = pattern.sub(lambda m: "%soot_call(c, %s, %d); goto L_%x;" % (m.group(1), m.group(2) if m.group(2) else "0x%sULL" % m.group(3), ident, ret_at), s, 1); n += 1; placed.add(ident)
-        for off, ident in ret + head:
-            # (a function's head as the recompiler writes it: "Cpu* c", or "RT_CPU_OWN c" since the game's code is
-            # built with the promise that its memory is never a Cpu. Looked for in the first form only, every hook at
-            # a function's head or returns was left out without a word that it was this.)
-            top = next((t for t in ("void main_%x(RT_CPU_OWN c) {\n" % (BASE + off), "void main_%x(Cpu* c) {\n" % (BASE + off)) if t in s), None)
-            if top is None:
-                continue
-            where = s.find(top)
-            if (off, ident) in head:
-                s = s[:where + len(top)] + "    if (oot_fn(c, %d)) return;\n" % ident + s[where + len(top):]; n += 1; placed.add(ident)
-            else:
-                end = s.find("\nvoid main_", where + len(top)); end = end if end >= 0 else len(s)
-                body, k = re.subn(r"\breturn;", "{ oot_site(c, %d); return; }" % ident, s[where:end])
-                if k:
-                    s = s[:where] + body + s[end:]; n += 1; placed.add(ident)
-        if n:
-            if s.count('#include "ops.h"\n') != 1:
-                sys.exit("oot_patches: %s does not include ops.h once" % os.path.basename(path))
-            open(path, "w").write(s.replace('#include "ops.h"\n', '#include "ops.h"\n' + HOOK_DECL, 1))
-            done += n
+    paths = sorted(glob.glob(os.path.join(gen, "main", "*.cpp")))
+    sites = (block, call, ret, head, jump, tail)
+    # (each file is its own piece of work: on all the processors. One after the other this was 100 s of a build's
+    # translation step, most of it. Where the processes cannot be started, in order as before.)
+    results = None
+    if len(paths) > 8 and not os.environ.get("OOT_PATCHES_SERIAL"):
+        try:
+            import concurrent.futures
+            with concurrent.futures.ProcessPoolExecutor(max_workers=min(len(paths), os.cpu_count() or 1)) as pool:
+                results = list(pool.map(_hook_file, paths, [sites] * len(paths), chunksize=4))
+        except Exception as e:
+            if isinstance(e, SystemExit):
+                raise
+            print("oot_patches: one file at a time (%s)" % e)
+            results = None
+    if results is None:
+        results = [_hook_file(path, sites) for path in paths]
+    for error, n, ids in results:
+        if error:
+            sys.exit(error)
+        done += n; placed.update(ids)
     unplaced = sorted(set(i for _, i in block + call + ret + head + tail if i not in placed)) + sorted(i for _, _, i in jump if i not in placed)
     # (the version the sites were written for has every one of them: a hook left out there is this tool's fault)
     reference = found is None or all(k == v for k, v in found.items())
