@@ -769,7 +769,21 @@ u32 SvcCreateThread(Cpu* c) {
     t->handle = AddHandle(t);
     *reinterpret_cast<u32*>(t->tlr + 0x110) = t->handle; // current thread handle, read by the SDK
     static const bool trace = std::getenv("OOT_THREAD_TRACE") != nullptr;
-    if (trace) RT_LOG("thread %u created: entry %#llx arg %#llx priority %d core %d", t->id, (unsigned long long)t->entry, (unsigned long long)t->arg, t->priority, (s32)c->x[5]);
+    if (trace) {
+        // (with the guest's callers: the frame-record chain from x29)
+        std::string chain;
+        char word[24];
+        std::snprintf(word, sizeof word, " %llx", (unsigned long long)c->x[30]); chain += word;
+        u64 fp = c->x[29];
+        for (int d = 0; d < 10 && fp && fp % 8 == 0 && fp >= 0x1000 && fp < (1ull << 47); ++d) {
+            u64 next = 0, ret = 0;
+            std::memcpy(&next, reinterpret_cast<void*>(fp), 8); std::memcpy(&ret, reinterpret_cast<void*>(fp + 8), 8);
+            std::snprintf(word, sizeof word, " %llx", (unsigned long long)ret); chain += word;
+            if (next <= fp) break;
+            fp = next;
+        }
+        RT_LOG("thread %u created: entry %#llx arg %#llx priority %d core %d by%s", t->id, (unsigned long long)t->entry, (unsigned long long)t->arg, t->priority, (s32)c->x[5], chain.c_str());
+    }
     c->x[1] = t->handle;
     return ResultSuccess;
 }
@@ -1077,7 +1091,10 @@ u32 SvcGetInfo(Cpu* c) {
     std::unique_lock lock{k_lock, std::defer_lock};
     if (type == 7 || type == 20 || type == 22) lock.lock();
     switch (type) {
-    case 0: v = 0xff; break;                            // core mask
+    case 0: { // core mask (OOT_CORE_MASK=<hex>, a test: the cores the game is told it has)
+        static const u64 cores = [] { const char* e = std::getenv("OOT_CORE_MASK"); const u64 m = e ? std::strtoull(e, nullptr, 16) : 0; return m ? m : 0xffull; }();
+        v = cores; break;
+    }
     case 1: v = 0xfffffffffffffff0ULL; break;            // priority mask
     case 2: v = AliasBase; break;                        // alias region
     case 3: v = AliasSize; break;
