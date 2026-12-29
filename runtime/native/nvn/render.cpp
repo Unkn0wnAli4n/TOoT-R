@@ -4784,12 +4784,24 @@ struct ResolvePool {
     std::atomic<u32> next{0},done{0},active{0};std::atomic<u64> generation{0};std::atomic<bool> open{false};
     // (segments below `ready` have their entry state: the executor may still be working those of the later ones out)
     alignas(64) std::atomic<u32> ready{0};
-    void Work(){for(;;){u32 k=next.load();if(k>=count)break;
-        if(k>=ready.load(std::memory_order_acquire)){
+    std::atomic<u32> waiting{0}; // (helpers asleep on `ready`)
+    void Ready(u32 n){ready.store(n,std::memory_order_seq_cst);if(waiting.load(std::memory_order_seq_cst))ready.notify_all();}
+    // A thread that finds no segment with its entry state yet waits for the executor's next one: a short spin (the state
+    // pass hands one over every few microseconds), then asleep until `ready` moves. It spun throughout before, which
+    // costs nothing while the executor runs; where the threads outnumber the cores (a Steam Deck's four under the game's
+    // own twelve) the executor is often the one not running, and the helpers then spun for as long as it was out: 74%
+    // of their CPU time on a PC held to four hardware threads, 20 ms a frame. OOT_RESOLVE_WAIT_SPIN=<pauses>; -1: spin only, as before.
+    void Work(){
+        static const int wait_spin=std::getenv("OOT_RESOLVE_WAIT_SPIN")?std::atoi(std::getenv("OOT_RESOLVE_WAIT_SPIN")):128;
+        int spins=0;
+        for(;;){u32 k=next.load();if(k>=count)break;
+        if(const u32 r=ready.load(std::memory_order_acquire);k>=r){
+            if(wait_spin>=0&&++spins>wait_spin){waiting.fetch_add(1);if(next.load()>=ready.load())ready.wait(r);waiting.fetch_sub(1);spins=0;continue;}
 #if defined(__x86_64__)||defined(__i386__)
             __builtin_ia32_pause();
 #endif
             continue;}
+        spins=0;
         if(!next.compare_exchange_weak(k,k+1))continue;
         const auto& seg=(*segments)[k];ResolveSegment(*seg.list,seg.begin,seg.end,*outputs[k]);done.fetch_add(1);}}
     void Loop(){
@@ -4890,7 +4902,7 @@ void ExecuteSegmentsParallel(const std::vector<ParallelSegment>& segments,const 
         for(size_t k=0;k<segments.size();++k){
             prepare(k);
             ApplyStateOnly(*segments[k].list,segments[k].begin,segments[k].end,false);
-            pool.ready.store((u32)k+1,std::memory_order_release);}
+            pool.Ready((u32)k+1);}
         exit_state=main_state;
     }
     else{
