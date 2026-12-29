@@ -303,11 +303,11 @@ void CpuRelax() {
 // samples: there it sleeps at once and is woken when a batch of draws waits or somebody needs them recorded.
 // OOT_RECORD_SPIN=<iterations>, OOT_RECORD_BATCH=<draws>.
 int RecorderSpin() {
-    static const int n = [] { const char* e = std::getenv("OOT_RECORD_SPIN"); return e ? std::atoi(e) : std::thread::hardware_concurrency() <= 8 ? 64 : 4000; }();
+    static const int n = [] { const char* e = std::getenv("OOT_RECORD_SPIN"); return e ? std::atoi(e) : rt::CpuThreads() <= 8 ? 64 : 4000; }();
     return n;
 }
 u64 RecorderBatch() {
-    static const u64 n = [] { const char* e = std::getenv("OOT_RECORD_BATCH"); return (u64)std::max(1, e ? std::atoi(e) : std::thread::hardware_concurrency() <= 8 ? 12 : 1); }();
+    static const u64 n = [] { const char* e = std::getenv("OOT_RECORD_BATCH"); return (u64)std::max(1, e ? std::atoi(e) : rt::CpuThreads() <= 8 ? 12 : 1); }();
     return n;
 }
 void KickRecorder() {
@@ -373,7 +373,7 @@ void PushAsync(const AsyncItem& item) {
     // (OOT_ASYNC_INLINE=1: the recorder's path, on this thread; =0: the recorder thread. On a CPU of 8 threads or fewer -
     // a Steam Deck - that is the default: there the executor stood a seventh of its time waiting for the recorder at
     // the points that need its draws recorded (every mesh draw of the compute fallback is one), which costs more than the thread saves.)
-    static const bool inline_mode = [] { const char* e = std::getenv("OOT_ASYNC_INLINE"); return e ? std::atoi(e) != 0 : std::thread::hardware_concurrency() <= 8; }();
+    static const bool inline_mode = [] { const char* e = std::getenv("OOT_ASYNC_INLINE"); return e ? std::atoi(e) != 0 : rt::CpuThreads() <= 8; }();
     if (inline_mode) { item.run(item.cmd, item.packet, item.serial); return; }
     std::call_once(q.started, [] { std::thread(RecorderLoop).detach(); });
     const u64 h = q.head.load(std::memory_order_relaxed);
@@ -390,7 +390,7 @@ void PushAsync(const AsyncItem& item) {
 void WaitAsyncDraws() { std::lock_guard lock{BatchMutex()}; DrainAsync(2); }
 bool AsyncDrawsEnabled() {
     static const bool on = [] { const char* e = std::getenv("OOT_ASYNC_DRAWS"); if (e) return std::atoi(e) != 0;
-        return std::thread::hardware_concurrency() >= 4; }();
+        return rt::CpuThreads() >= 4; }();
     return on;
 }
 // OOT_BATCH_TRACE=<file> (diagnosis of a GPU that stops answering): a line for every batch when it is submitted, naming

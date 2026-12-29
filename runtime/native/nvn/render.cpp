@@ -1368,9 +1368,9 @@ private:
     std::mutex mutex;std::condition_variable ready;std::list<Job> normal,urgent;std::unordered_map<const void*,std::list<Job>::iterator> queued;std::vector<std::thread> threads;
 };
 WorkerPool& PipelineWorkers(){
-    static WorkerPool pool{[]{const unsigned hw=std::thread::hardware_concurrency();
+    static WorkerPool pool{[]{const unsigned hw=rt::CpuThreads();
             return std::getenv("OOT_PIPELINE_THREADS")?(unsigned)std::max(1,std::atoi(std::getenv("OOT_PIPELINE_THREADS"))):std::max(2u,std::min(6u,hw/3));}(),
-        []{const unsigned hw=std::thread::hardware_concurrency(),usual=std::max(2u,std::min(6u,hw/3));
+        []{const unsigned hw=rt::CpuThreads(),usual=std::max(2u,std::min(6u,hw/3));
             return std::getenv("OOT_PIPELINE_SURGE")?(unsigned)std::max(0,std::atoi(std::getenv("OOT_PIPELINE_SURGE"))):(hw>8&&hw*3/4>usual+2?hw*3/4-2-usual:0u);}()}; // (none on four cores: two more compiling threads there doubled the frames over 33 ms while an area's pipelines were made)
     return pool;}
 std::mutex compile_time_mutex;
@@ -4824,7 +4824,7 @@ struct ParallelStats{u64 groups=0,segments=0,draws=0,bails=0,serial_segments=0,d
 }
 unsigned ParallelResolveThreads(){
     static const unsigned n=[]{if(const char* e=std::getenv("OOT_PARALLEL_DRAWS"))return (unsigned)std::clamp(std::atoi(e),0,15);
-        const unsigned hw=std::thread::hardware_concurrency(); // (the game's three cores, the executor and the recorder keep theirs)
+        const unsigned hw=rt::CpuThreads(); // (the game's three cores, the executor and the recorder keep theirs)
         return hw>=16?7u:hw>=12?5u:hw>=8?3u:hw>=6?2u:0u;}();
     return n;
 }

@@ -69,7 +69,13 @@ const std::string& DataDir();
 void SetThreadName(const char* name);
 // A number tests may change while the game runs (knobs.cpp, OOT_KNOBS=<file>); `value` until they do. Ask once, keep the reference.
 std::atomic<long>& Knob(const char* name, long value);
+// The CPU threads this process may run on: the processors its affinity allows, not the PC's count (a game confined to
+// four cores sizes its helper threads for four). OOT_CPU_THREADS=<n> sets it.
+unsigned CpuThreads();
 #ifdef _WIN32
+// Logs an exception nothing handled (its code, where, in which module) before Windows closes the game: without it a
+// fault inside a driver left a log that just ended.
+void LogUnhandledExceptions();
 // The calling thread's id, and a thread's priority from a Unix nice value (0-1: normal; 2-6: below normal; 7 or more:
 // lowest). True when it was set.
 int HostThreadId();

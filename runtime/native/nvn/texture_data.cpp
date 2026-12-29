@@ -205,7 +205,7 @@ void Write(u64 key, const u8* data, size_t size) {
 }
 } // namespace texcache
 void ParallelFor(u32 count, const std::function<void(u32)>& fn) {
-    static const u32 workers = std::max(2u, std::min(12u, std::thread::hardware_concurrency() - 2));
+    static const u32 workers = std::max(2u, std::min(12u, rt::CpuThreads() - 2));
     if (count <= 1) { if (count) fn(0); return; }
     struct Pool {
         std::mutex m; std::condition_variable cv, done_cv; const std::function<void(u32)>* job = nullptr;

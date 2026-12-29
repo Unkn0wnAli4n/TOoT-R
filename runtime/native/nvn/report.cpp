@@ -104,7 +104,7 @@ std::string SystemDetails() {
     { const std::string cpu = ReadFile("/proc/cpuinfo"); const size_t at = cpu.find("model name"); if (at != std::string::npos) { const size_t c = cpu.find(':', at); o << "CPU:" << cpu.substr(c + 1, cpu.find('\n', c) - c - 1) << "\n"; } }
     { const std::string mem = ReadFile("/proc/meminfo"); o << "memory: " << mem.substr(0, mem.find('\n', mem.find("MemAvailable"))) << "\n"; }
 #endif
-    o << "CPU threads: " << std::thread::hardware_concurrency() << "\n";
+    o << "CPU threads: " << rt::CpuThreads() << "\n";
     o << "GPU: " << vk.properties.deviceName << " (vendor " << std::hex << vk.properties.vendorID << ", device " << vk.properties.deviceID << std::dec << ")\n";
     { VkPhysicalDeviceDriverProperties d{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES}; VkPhysicalDeviceProperties2 p{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2}; p.pNext = &d;
       vkGetPhysicalDeviceProperties2(vk.physical, &p); o << "driver: " << d.driverName << " " << d.driverInfo << " (Vulkan " << VK_API_VERSION_MAJOR(p.properties.apiVersion) << "." << VK_API_VERSION_MINOR(p.properties.apiVersion) << "." << VK_API_VERSION_PATCH(p.properties.apiVersion) << ")\n"; }

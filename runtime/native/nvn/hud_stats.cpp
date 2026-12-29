@@ -149,7 +149,7 @@ void Sample(Stats& s) {
     if (nvml_state > 0) nvml.Read(s);
     static auto at = std::chrono::steady_clock::now(); const auto now = std::chrono::steady_clock::now();
     const double wall = std::chrono::duration<double>(now - at).count(); at = now;
-    const unsigned cores = std::max(1u, std::thread::hardware_concurrency());
+    const unsigned cores = std::max(1u, rt::CpuThreads());
 #ifdef _WIN32
     auto ticks = [](const FILETIME& f) { return (double)(((u64)f.dwHighDateTime << 32) | f.dwLowDateTime) * 1e-7; };
     static double game0 = -1, idle0 = 0, busy0 = 0;

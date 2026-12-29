@@ -110,6 +110,27 @@ LONG CALLBACK LazyHandler(EXCEPTION_POINTERS* e) {
     return CommitOnFault(reinterpret_cast<void*>(e->ExceptionRecord->ExceptionInformation[1]), e->ExceptionRecord->ExceptionInformation[0] == 1) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
 }
 } // namespace
+namespace {
+LONG WINAPI UnhandledFilter(EXCEPTION_POINTERS* e) {
+    static std::atomic<bool> said{false};
+    if (said.exchange(true)) return EXCEPTION_CONTINUE_SEARCH;
+    const std::uint64_t pc = reinterpret_cast<std::uint64_t>(e->ExceptionRecord->ExceptionAddress);
+    char module[MAX_PATH] = "?"; std::uint64_t base = 0;
+    MEMORY_BASIC_INFORMATION info;
+    if (VirtualQuery(e->ExceptionRecord->ExceptionAddress, &info, sizeof info) && info.AllocationBase) {
+        base = reinterpret_cast<std::uint64_t>(info.AllocationBase);
+        GetModuleFileNameA(static_cast<HMODULE>(info.AllocationBase), module, sizeof module);
+    }
+    std::fprintf(stderr, "[rt] unhandled exception %#lx at %#llx (%s+%#llx)", (unsigned long)e->ExceptionRecord->ExceptionCode,
+                 (unsigned long long)pc, module, (unsigned long long)(pc - base));
+    if (e->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && e->ExceptionRecord->NumberParameters >= 2)
+        std::fprintf(stderr, ", %s %#llx", e->ExceptionRecord->ExceptionInformation[0] == 1 ? "writing" : "reading", (unsigned long long)e->ExceptionRecord->ExceptionInformation[1]);
+    std::fprintf(stderr, "\n");
+    std::fflush(stderr);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+} // namespace
+void LogUnhandledExceptions() { SetUnhandledExceptionFilter(UnhandledFilter); }
 void LazyCommitRange(void* base, size_t size) {
     static bool installed = false;
     if (!installed) { installed = true; AddVectoredExceptionHandler(1, LazyHandler); }

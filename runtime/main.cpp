@@ -103,6 +103,7 @@ using rt::StartProfiler;
 int main(int argc, char** argv) {
     rt::OpenLogFile(); // (<data>/logs/tootr.log, the three runs before it kept)
 #ifdef _WIN32
+    rt::LogUnhandledExceptions();
     rt::SetThreadName("tootr"); // (the game's main thread runs here: OOT_PROFILE_WALL=tootr finds it by this name, as on Linux)
 #endif
 #ifdef __linux__

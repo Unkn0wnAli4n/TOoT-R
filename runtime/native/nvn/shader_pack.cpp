@@ -150,7 +150,9 @@ u64 MachineHash(u64 pack_hash) {
                          vk.subgroup_max, vk.pin_stages, vk.pin_subgroup, vk.mesh_fallback, nvshader::NativeMatrixMultiply()};
     return Hash(reinterpret_cast<const u8*>(words), sizeof words);
 }
-// The state file: "<machine hash> <T|B>" - translated, and (B) every pipeline made once since.
+// The state file: "<machine hash> <T|P|B>" - translated; (P) the pass that makes every pipeline once is running;
+// (B) that pass is over. A start that finds P follows one that ended inside the pass (a driver that fails on one of the
+// pipelines closed the game there at every start): the pass is not tried again.
 bool ReadStamp(u64& hash, char& state) {
     FILE* f = std::fopen(StampPath().c_str(), "rb");
     if (!f) return false;
@@ -240,6 +242,10 @@ bool Start() {
         u64 stamped = 0; char state = 0;
         if (ReadStamp(stamped, state) && stamped == w->machine) { // (prepared in an earlier start: nothing to read)
             if (state == 'T') { first_build_machine = w->machine; first_build = true; } // (... that ended before the pipelines were made)
+            else if (state == 'P') {
+                RT_LOG("shader list: the last start ended while every listed pipeline was made once for the driver's cache; that is not tried again (the game makes them as it needs them)");
+                WriteStamp(w->machine, 'B');
+            }
             return false;
         }
         if (!Load(packed, w->pack)) { RT_LOG("shader list: %s is not a list this build reads", PackPath().c_str()); return false; }
@@ -270,7 +276,7 @@ bool Start() {
     if (!found) return false;
     w->made.resize(w->pack.translations.size());
     progress.total = (u32)w->pack.translations.size();
-    const u32 hardware = std::max(1u, std::thread::hardware_concurrency());
+    const u32 hardware = std::max(1u, rt::CpuThreads());
     const u32 threads = std::max(1u, hardware > 3 ? hardware - 2 : hardware - 1);
     w->allowed = threads; w->running = threads; w->start = std::chrono::steady_clock::now();
     work = w;
@@ -283,11 +289,17 @@ const Progress& State() { return progress; }
 void Background() {
     if (!work) return;
     work->background = true;
-    const u32 hardware = std::max(1u, std::thread::hardware_concurrency());
+    const u32 hardware = std::max(1u, rt::CpuThreads());
     work->allowed = std::max(1u, hardware / 4);
 }
 
-bool FirstBuild() { return first_build.exchange(false); }
-void FirstBuildDone() { if (first_build_machine) WriteStamp(first_build_machine, 'B'); }
+namespace { std::atomic<bool> first_pass_running{false}; }
+bool FirstBuild() {
+    if (!first_build.exchange(false)) return false;
+    if (first_build_machine) { WriteStamp(first_build_machine, 'P'); first_pass_running = true; }
+    return true;
+}
+void FirstBuildDone() { if (first_build_machine) { first_pass_running = false; WriteStamp(first_build_machine, 'B'); } }
+void FirstBuildLater() { if (first_build_machine && first_pass_running.exchange(false)) WriteStamp(first_build_machine, 'T'); }
 
 } // namespace nvn::spack

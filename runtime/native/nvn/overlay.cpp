@@ -747,7 +747,7 @@ Usage SampleUsage() {
     if (at.time_since_epoch().count() && now - at < std::chrono::seconds(1)) return last;
     const double wall = at.time_since_epoch().count() ? std::chrono::duration<double>(now - at).count() : 0;
     at = now;
-    const unsigned cores = std::max(1u, std::thread::hardware_concurrency());
+    const unsigned cores = std::max(1u, rt::CpuThreads());
 #ifdef _WIN32
     auto ticks = [](const FILETIME& f) { return (double)(((u64)f.dwHighDateTime << 32) | f.dwLowDateTime) * 1e-7; }; // (seconds)
     static double game0 = -1, idle0 = 0, busy0 = 0;

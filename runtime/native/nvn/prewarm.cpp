@@ -154,7 +154,7 @@ template <typename Done> bool Screen(const std::atomic<bool>& finished, Done don
     while (!finished && !skip) {
         SDL_Event e;
         while (NextWindowEvent(&e)) {
-            if (e.type == SDL_EVENT_QUIT) { plist::Save(true); std::_Exit(0); }
+            if (e.type == SDL_EVENT_QUIT) { spack::FirstBuildLater(); plist::Save(true); std::_Exit(0); }
             if ((e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) || e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) skip = true;
             overlay::ProgressEvent(e);
         }
@@ -229,7 +229,7 @@ void PrewarmMain() {
     if (work->records.empty()) return;
     PipelineCache(); // (created here: on a thread of the pool it would race)
 
-    const u32 hardware = std::max(1u, std::thread::hardware_concurrency());
+    const u32 hardware = std::max(1u, rt::CpuThreads());
     // (the first start's one long build takes what the machine has; an ordinary start's short one leaves more of it alone)
     const u32 threads = budget.shared ? std::max(1u, hardware / 2) : std::max(1u, std::min(first ? 16u : 8u, hardware > 3 ? hardware - 2 : 1u));
     work->allowed = threads; work->running = threads;
@@ -242,6 +242,7 @@ void PrewarmMain() {
         // The rest goes on at low priority, on fewer threads; what the game needs sooner it makes itself.
         work->allowed = std::max(1u, threads / 3);
         work->background = true;
+        if (first) spack::FirstBuildLater(); // (finished in the background it is over; not finished, the next start makes it)
         RT_LOG("prewarm: skipped after %.1f s with %u of %u made; the rest continues in the background", seconds, work->done.load(), total);
         return;
     }

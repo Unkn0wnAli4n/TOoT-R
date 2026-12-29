@@ -58,6 +58,7 @@ const Progress& State();
 void Background();
 bool FirstBuild();     // true once after a preparation finished: prewarm.cpp makes every listed pipeline once, to fill the driver's cache
 void FirstBuildDone(); // ... and says so when it has
+void FirstBuildLater(); // the pass was left on purpose (skipped, the window closed): the next start makes it
 
 } // namespace nvn::spack
 
