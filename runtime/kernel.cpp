@@ -6,6 +6,7 @@
 #ifdef __linux__
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <linux/futex.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 #endif
@@ -64,9 +65,23 @@ struct KEvent : KObject {
     bool Signaled() const override { return signaled; }
 };
 
+// A thread that waits sleeps on its own word. On Linux that is the word itself (a futex): the game's job threads go to
+// sleep and are woken some 800 times a frame between them, and through a condition variable each of those was the
+// variable's own bookkeeping and, for the thread woken, a second sleep on the kernel's lock its waker still held.
+// Elsewhere a condition variable, as before.
 struct Waiter {
+#ifndef __linux__
     std::condition_variable cv;
-    std::atomic<bool> woken{false}; // (written under the kernel's lock; Block's spin reads it without)
+#endif
+    std::atomic<u32> woken{0}; // (set under the kernel's lock; read without it by the thread that waits)
+    void Wake() {
+        woken.store(1, std::memory_order_seq_cst);
+#ifdef __linux__
+        syscall(SYS_futex, reinterpret_cast<u32*>(&woken), FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0); // (the address only: the waiter may be gone already)
+#else
+        cv.notify_one();
+#endif
+    }
     // (hang report) who waits, from where, since when
     KThread* thread = nullptr; u64 lr = 0; std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now();
     s32 count = -1; u32 handles[4]{};
@@ -102,11 +117,47 @@ Clock::time_point Deadline(s64 timeout_ns) {
     return Clock::now() + std::chrono::nanoseconds(timeout_ns);
 }
 
-// Waits on the thread's own condition variable (k_lock held). Returns false on timeout.
+// Waits until the thread's Waiter is woken (k_lock held on entry). Returns false on timeout, with the lock held.
+// Woken, it returns true: with the lock held, or - `relock` false, on Linux - without it, for the waits that have
+// nothing left to do under it (their waker took them out of every queue before it woke them).
 // The window's thread (the guest main thread) pumps window events while it waits: during long
 // loads it otherwise blocked for seconds and the desktop reported the game as not responding.
-bool Block(std::unique_lock<std::mutex>& lock, Waiter& w, Clock::time_point deadline) {
-    if (g_window_pump && std::this_thread::get_id() == g_window_thread) {
+bool Block(std::unique_lock<std::mutex>& lock, Waiter& w, Clock::time_point deadline, [[maybe_unused]] bool relock = true) {
+    const bool pump = g_window_pump && std::this_thread::get_id() == g_window_thread;
+    // Most of the game's waits are its job threads' hand-offs and end within a fraction of a millisecond. Sleeping
+    // through one costs a futex call on each side and ~50 us before the woken thread runs again, and the main thread
+    // makes ~17 such waits a frame in a busy place. So a wait first watches for its wake-up for a short while without
+    // the kernel's lock, and sleeps only if none came. OOT_WAIT_SPIN_US (0: sleep at once).
+    static std::atomic<long>& spin_knob = Knob("block_spin_us", std::getenv("OOT_WAIT_SPIN_US") ? std::atol(std::getenv("OOT_WAIT_SPIN_US")) : 0L);
+    const long spin_us = pump ? 0 : spin_knob.load(std::memory_order_relaxed);
+#ifdef __linux__
+    lock.unlock();
+    if (spin_us > 0) {
+        const auto until = std::min(deadline, Clock::now() + std::chrono::microseconds(spin_us));
+        for (;;) {
+            for (int i = 0; i < 24 && !w.woken.load(std::memory_order_acquire); ++i) __builtin_ia32_pause();
+            if (w.woken.load(std::memory_order_acquire) || Clock::now() >= until) break;
+        }
+    }
+    bool timed_out = false;
+    while (!w.woken.load(std::memory_order_acquire)) {
+        if (!pump && deadline == Clock::time_point::max()) {
+            syscall(SYS_futex, reinterpret_cast<u32*>(&w.woken), FUTEX_WAIT_PRIVATE, 0, nullptr, nullptr, 0);
+            continue;
+        }
+        const auto now = Clock::now();
+        if (now >= deadline) { timed_out = true; break; }
+        const auto slice = pump ? std::min(deadline, now + std::chrono::milliseconds(50)) : deadline;
+        const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(slice - now).count();
+        timespec ts{(time_t)(ns / 1000000000), (long)(ns % 1000000000)};
+        const long r = syscall(SYS_futex, reinterpret_cast<u32*>(&w.woken), FUTEX_WAIT_PRIVATE, 0, &ts, nullptr, 0);
+        if (pump && r != 0 && errno == ETIMEDOUT && slice != deadline && !w.woken.load(std::memory_order_acquire)) g_window_pump();
+    }
+    if (timed_out) { lock.lock(); return w.woken.load(std::memory_order_acquire) != 0; } // (woken while the time ran out: woken)
+    if (relock) lock.lock();
+    return true;
+#else
+    if (pump) {
         while (!w.woken) {
             const auto slice = std::min(deadline, Clock::now() + std::chrono::milliseconds(50));
             if (w.cv.wait_until(lock, slice) == std::cv_status::timeout && !w.woken) {
@@ -116,12 +167,6 @@ bool Block(std::unique_lock<std::mutex>& lock, Waiter& w, Clock::time_point dead
         }
         return true;
     }
-    // Most of the game's waits are its job threads' hand-offs and end within a fraction of a millisecond. Sleeping
-    // through one costs a futex call on each side and ~50 us before the woken thread runs again, and the main thread
-    // makes ~17 such waits a frame in a busy place. So a wait first watches for its wake-up for a short while without
-    // the kernel's lock, and sleeps only if none came. OOT_WAIT_SPIN_US (0: sleep at once).
-    static std::atomic<long>& spin_knob = Knob("block_spin_us", std::getenv("OOT_WAIT_SPIN_US") ? std::atol(std::getenv("OOT_WAIT_SPIN_US")) : 0L);
-    const long spin_us = spin_knob.load(std::memory_order_relaxed);
     if (spin_us > 0 && !w.woken.load(std::memory_order_relaxed)) {
         lock.unlock();
         const auto until = std::min(deadline, Clock::now() + std::chrono::microseconds(spin_us));
@@ -139,14 +184,14 @@ bool Block(std::unique_lock<std::mutex>& lock, Waiter& w, Clock::time_point dead
         }
     }
     return true;
+#endif
 }
 
 // ---- synchronization objects (WaitSynchronization) --------------------------------------------
 std::list<Waiter*> sync_waiters;
 void NotifySync() {
     for (Waiter* w : sync_waiters) {
-        w->woken = true;
-        w->cv.notify_one();
+        w->Wake();
     }
 }
 
@@ -182,8 +227,7 @@ void ReleaseMutex(u64 addr) {
     lock_waiters.erase(it); lock_waiter_count.fetch_sub(1, std::memory_order_seq_cst);
     const bool more = std::any_of(lock_waiters.begin(), lock_waiters.end(), [&](auto& lw) { return lw.addr == addr; });
     __atomic_store_n(U32At(addr), next.tag | (more ? HandleWaitMask : 0), __ATOMIC_SEQ_CST);
-    next.w->woken = true;
-    next.w->cv.notify_one();
+    next.w->Wake();
 }
 
 // Gives the mutex at addr to `tag` if free, else queues it as a lock waiter. k_lock held.
@@ -215,7 +259,7 @@ void Rearbitrate(u64 addr) {
             if (!__atomic_compare_exchange_n(U32At(addr), &value, it->tag | (more ? HandleWaitMask : 0), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) continue;
             Waiter* w = it->w;
             lock_waiters.erase(it); lock_waiter_count.fetch_sub(1, std::memory_order_seq_cst);
-            w->woken = true; w->cv.notify_one();
+            w->Wake();
             return;
         }
         if (value & HandleWaitMask) return;
@@ -460,10 +504,9 @@ s32 WakeAddress(u64 addr, s32 count) {
         Waiter* waiter = waiters.front();
         waiters.pop_front();
         if (auto node = address_waiter_nodes.find(waiter); node != address_waiter_nodes.end()) {
-            waiter->woken = true;
-            waiter->cv.notify_one();
             address_waiters.erase(node->second);
             address_waiter_nodes.erase(node);
+            waiter->Wake(); // (last: the thread may leave its wait, and the Waiter with it, at once)
             ++woken;
         }
     }
@@ -857,7 +900,7 @@ u32 SvcArbitrateLockImpl(Cpu* c) {
     Waiter w; w.lr = c->x[30]; w.thread = current_thread;
     lock_waiters.push_back({addr, tag, &w});
     StartHangWatch();
-    Block(lock, w, Clock::time_point::max());
+    Block(lock, w, Clock::time_point::max(), false);
     return ResultSuccess;
 }
 
@@ -882,7 +925,7 @@ u32 SvcWaitProcessWideKeyAtomic(Cpu* c) {
     key_waiters.push_back({key, addr, tag, &w});
     __atomic_store_n(U32At(key), 1u, __ATOMIC_SEQ_CST);
     ReleaseMutex(addr);
-    const bool ok = Block(lock, w, Deadline(timeout));
+    const bool ok = Block(lock, w, Deadline(timeout), false);
     if (!ok) {
         // Timed out while still waiting on the key (a signal would have woken or queued us).
         auto it = std::find_if(key_waiters.begin(), key_waiters.end(), [&](auto& kw) { return kw.w == &w; });
@@ -892,7 +935,7 @@ u32 SvcWaitProcessWideKeyAtomic(Cpu* c) {
         }
         // Signalled and queued on the mutex: wait for the hand-off.
         auto lw = std::find_if(lock_waiters.begin(), lock_waiters.end(), [&](auto& l) { return l.w == &w; });
-        if (lw != lock_waiters.end()) Block(lock, w, Clock::time_point::max());
+        if (lw != lock_waiters.end()) Block(lock, w, Clock::time_point::max(), false);
     }
     return ResultSuccess;
 }
@@ -909,8 +952,7 @@ u32 SvcSignalProcessWideKey(Cpu* c) {
         ++n;
         const u32 before = __atomic_load_n(U32At(kw.addr), __ATOMIC_SEQ_CST);
         if (AcquireOrQueue(kw.addr, kw.tag, kw.w)) {
-            kw.w->woken = true;
-            kw.w->cv.notify_one();
+            kw.w->Wake();
             NoteArbiterOp(5, 1, kw.addr, (s64)key, (s64)kw.tag, before, 0, c->x[30]);
         } else {
             kw.w->woken = false; // now waits for the mutex hand-off
@@ -978,7 +1020,7 @@ u32 SvcWaitForAddressImpl(Cpu* c) {
     address_waiter_nodes[&w] = std::prev(address_waiters.end());
     StartArbiterWatchdog();
     const auto wait_start = Clock::now();
-    if (!Block(lock, w, Deadline(timeout))) {
+    if (!Block(lock, w, Deadline(timeout), false)) {
         if (ArbProfile()) {
             const u64 waited = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - wait_start).count();
             auto& stat = arbiter_wait_stats[{addr, c->x[30], current_thread ? current_thread->id : 0, type}]; ++stat.calls; stat.waited += waited; stat.max_waited = std::max(stat.max_waited, waited);
@@ -987,6 +1029,7 @@ u32 SvcWaitForAddressImpl(Cpu* c) {
         return ResultTimedOut;
     }
     if (ArbProfile()) {
+        if (!lock.owns_lock()) lock.lock();
         const u64 waited = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - wait_start).count();
         auto& stat = arbiter_wait_stats[{addr, c->x[30], current_thread ? current_thread->id : 0, type}]; ++stat.calls; stat.waited += waited; stat.max_waited = std::max(stat.max_waited, waited);
     }
