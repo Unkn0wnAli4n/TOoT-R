@@ -126,6 +126,9 @@ LONG WINAPI UnhandledFilter(EXCEPTION_POINTERS* e) {
     if (e->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && e->ExceptionRecord->NumberParameters >= 2)
         std::fprintf(stderr, ", %s %#llx", e->ExceptionRecord->ExceptionInformation[0] == 1 ? "writing" : "reading", (unsigned long long)e->ExceptionRecord->ExceptionInformation[1]);
     std::fprintf(stderr, "\n");
+    {MEMORYSTATUSEX m{}; m.dwLength = sizeof m; // (a PC out of memory fails in whatever asks next: often a driver)
+     if (GlobalMemoryStatusEx(&m)) std::fprintf(stderr, "[rt] at that moment: PC memory %.1f GiB free of %.1f, Windows could still give %.1f GiB of its limit of %.1f\n",
+         m.ullAvailPhys / 1073741824.0, m.ullTotalPhys / 1073741824.0, m.ullAvailPageFile / 1073741824.0, m.ullTotalPageFile / 1073741824.0);}
     std::fflush(stderr);
     return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -359,6 +362,20 @@ void SleepUntilNs(long long at) { std::this_thread::sleep_until(std::chrono::ste
 #endif
 
 namespace rt {
+double SystemMemoryFreeGiB() {
+#ifdef _WIN32
+    MEMORYSTATUSEX m{}; m.dwLength = sizeof m;
+    return GlobalMemoryStatusEx(&m) ? m.ullAvailPhys / 1073741824.0 : 0.0;
+#else
+    double available = 0;
+    if (FILE* f = std::fopen("/proc/meminfo", "r")) {
+        char key[64]; unsigned long long kib;
+        while (std::fscanf(f, "%63s %llu kB\n", key, &kib) == 2) if (!std::strcmp(key, "MemAvailable:")) available = kib / 1048576.0;
+        std::fclose(f);
+    }
+    return available;
+#endif
+}
 std::string SystemMemoryNote() { // (the loading lines: a load that runs out of memory has the system writing to its page file)
     double total = 0, available = 0;
 #ifdef _WIN32
@@ -371,8 +388,12 @@ std::string SystemMemoryNote() { // (the loading lines: a load that runs out of 
         std::fclose(f);
     }
 #endif
-    char note[96];
-    std::snprintf(note, sizeof note, "PC memory %.1f GiB free of %.1f", available / 1073741824.0, total / 1073741824.0);
+    char note[192];
+    int n = std::snprintf(note, sizeof note, "PC memory %.1f GiB free of %.1f", available / 1073741824.0, total / 1073741824.0);
+#ifdef _WIN32
+    // (what Windows will still hand out, page file included: at 0 every further request fails, whatever is free)
+    if (m.ullTotalPageFile) std::snprintf(note + n, sizeof note - n, ", Windows can still give %.1f GiB of its limit of %.1f", m.ullAvailPageFile / 1073741824.0, m.ullTotalPageFile / 1073741824.0);
+#endif
     return note;
 }
 } // namespace rt

@@ -113,6 +113,8 @@ void NamedThreads(std::vector<std::pair<std::string, void*>>& out); // (every na
 void SleepNs(long long nanoseconds);
 // The PC's memory, as text for the log ("PC memory 10.3 GiB free of 31.2").
 std::string SystemMemoryNote();
+// The PC's memory that is free now, in GiB (0: not known).
+double SystemMemoryFreeGiB();
 // Every thread's call chain into the log (profiler.cpp; a freeze: nvn/present.cpp's watchdog).
 void DumpThreadStacks(const char* why);
 void SleepUntilNs(long long steady_clock_nanoseconds); // (a std::chrono::steady_clock time since its epoch)

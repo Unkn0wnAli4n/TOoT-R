@@ -116,6 +116,9 @@ int main(int argc, char** argv) {
     }
 #endif
     RaiseDriverShaderCaches();
+    // (measured: 9 GiB resident at the title screen, 11 to 14 in play with the game's own 7 to 8 of them)
+    if (const double free_gib = rt::SystemMemoryFreeGiB(); free_gib > 0 && free_gib < 10.0)
+        std::fprintf(stderr, "[rt] memory: %s. The game holds about 9 GiB at its title screen and 11 in play: with less free the PC writes to its page file (slow), and where that is full or off the game closes\n", rt::SystemMemoryNote().c_str());
     StartProfiler(); // (OOT_PROFILE=1)
     std::string data_dir;
     if (argc > 1) data_dir = argv[1];
