@@ -34,7 +34,7 @@ from your own legally obtained dump of the game.
      Properties → Permissions) and open it.
    - **Windows:** `TOoT-R-Installer.exe`.
 3. Point the installer at your game file and pick a folder. It shows each step with its progress
-   and the time left. The first build compiles the whole game: 15 to 60 minutes, depending on the
+   and the time left. The first build compiles the whole game: 10 to 40 minutes, depending on the
    processor.
 4. Start **TOoT:R** from the menu (or run `tootr`). Press **F1** in the game for the settings.
 
